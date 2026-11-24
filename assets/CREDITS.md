@@ -1,6 +1,6 @@
 # Assets Credits (CC0)
 
-All third-party assets in `assets/` are CC0 (Public Domain).
+All third-party assets in `assets/` are CC0 (Public Domain), except those listed under "CC-BY-4.0 Assets" below.
 
 | Asset | Author | Source URL | Licence | Used in |
 |---|---|---|---|---|
@@ -30,6 +30,12 @@ All third-party assets in `assets/` are CC0 (Public Domain).
 | Brick Wall 02 1K PBR (`assets/textures/buildings/brick_wall_02/`) | Dimitrios Savva | https://polyhaven.com/a/brick_wall_02 | CC0 | `shaders/building.gdshader`, `world/hero/city_downtown.gd` |
 | Beige Wall 001 1K PBR (`assets/textures/buildings/beige_wall_001/`) | Dimitrios Savva, Rico Cilliers | https://polyhaven.com/a/beige_wall_001 | CC0 | `shaders/building.gdshader`, `world/hero/city_downtown.gd` |
 | Barlow, Barlow Semi Condensed (`assets/fonts/`) | The Barlow Project Authors (Jeremy Tribby) | https://github.com/jpt/barlow | SIL OFL 1.1 (`assets/fonts/OFL.txt`) | `ui/speedo.gd`, `ui/minimap.gd`, `ui/hud.gd` |
+
+## CC-BY-4.0 Assets (attribution required)
+
+| Asset | Author | Source URL | Licence | Used in |
+|---|---|---|---|---|
+| Coniferous Tree (`assets/models/nature/cc_by/coniferous_tree.glb`) | Surya (Swanoff) | https://sketchfab.com/3d-models/coniferous-tree-ec92f6cf7de84dd2b95632cba11ce44c | [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) | `tools/bake_nature_meshes.gd` (baked to `tree_conifer`), `world/scatter.gd` |
 
 ## Geographic & Elevation Data Attribution
 

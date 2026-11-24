@@ -19,6 +19,8 @@ uniform float roughness_scale : hint_range(0.1, 2.0) = 1.0;
 uniform float backlight_strength : hint_range(0.0, 1.0) = 0.25;
 uniform float wind_amp : hint_range(0.0, 0.5) = 0.06;
 uniform float wind_height_scale : hint_range(0.1, 20.0) = 1.0;
+// How much rain glosses the surface (1 = full wet film). Needle cards shed water: low, or they mirror an overcast sky white.
+uniform float wet_gloss : hint_range(0.0, 1.0) = 1.0;
 
 uniform float fade_in_start = -10.0;
 uniform float fade_in_end = -5.0;
@@ -80,12 +82,12 @@ void fragment() {
 
 	float ao = mix(0.76, 1.0, arm.r);
 	float rough = clamp(arm.g * roughness_scale, 0.22, 0.98);
-	rough = mix(rough, max(rough * 0.48, 0.16), wetness);
+	rough = mix(rough, max(rough * 0.48, 0.16), wetness * wet_gloss);
 
 	ALBEDO = base_col * ao;
 	ROUGHNESS = rough;
 	METALLIC = arm.b * 0.1;
-	SPECULAR = mix(0.35, 0.65, wetness);
+	SPECULAR = mix(0.35, 0.65, wetness * wet_gloss);
 	if (cam_dist < 140.0) {
 		NORMAL_MAP = nor;
 		NORMAL_MAP_DEPTH = normal_strength * (1.0 - smoothstep(60.0, 140.0, cam_dist));

@@ -9,16 +9,21 @@ const MAX_DENSITY: float = 1.35
 
 enum { CONIFER, PINE, OAK, SHRUB, FERN, ROCK, GRASS, SAKURA, TYPE_COUNT }  # SAKURA: Tokyo region only
 
-const CAPS: PackedInt32Array = [128, 96, 28, 48, 56, 18, 0, 10]  # GRASS is road-placed
+const CAPS: PackedInt32Array = [192, 96, 28, 48, 56, 18, 0, 10]  # GRASS is road-placed
 const HAS_LOD1: PackedByteArray = [1, 1, 1, 0, 0, 1, 0, 1]
 const VIS_LOD0_END: PackedFloat32Array = [150.0, 150.0, 150.0, 120.0, 90.0, 110.0, 80.0, 120.0]
 const VIS_LOD1_START: PackedFloat32Array = [120.0, 120.0, 120.0, 0.0, 0.0, 80.0, 0.0, 60.0]
 const VIS_MAX_END: PackedFloat32Array = [999.0, 999.0, 999.0, 120.0, 90.0, 999.0, 80.0, 999.0]
 # Scale-1 crown half extent and height of each LOD0 mesh (baked .res AABBs) and the clear zone kept between it and a road's
 # shoulder: no trunk, crown, shrub or rock stands in a road corridor (RoadMesher.corridor_edge).
-const CROWN: PackedFloat32Array = [2.95, 4.17, 2.99, 0.5, 1.2, 2.2, 0.4, 4.2]  # half width of baked tree AABBs (OAK = Tree 1, synced Nov 25)
-const HEIGHT: PackedFloat32Array = [10.0, 12.5, 9.5, 1.6, 1.2, 1.2, 0.55, 9.0]
+const CROWN: PackedFloat32Array = [3.35, 4.05, 2.99, 0.5, 1.2, 2.2, 0.4, 4.2]  # half width of baked tree AABBs (CONIFER, PINE = coniferous_tree.glb at 12 / 14.5 m, OAK = Tree 1, synced Nov 25)
+const HEIGHT: PackedFloat32Array = [12.0, 14.5, 9.5, 1.6, 1.2, 1.2, 0.55, 9.0]
 const CLEAR_ZONE: PackedFloat32Array = [2.0, 2.0, 2.0, 0.6, 0.4, 1.0, 0.2, 2.0]
+## Trees stand on the lowest ground under trunk and crown edges; a slope may bury the trunk up to its bare part
+## (the conifer's needles start at 22% of its height), deeper than that the spot is rejected.
+const TREE_SINK: float = 0.6
+const BARE_TRUNK: float = 0.22
+const MAX_TREES_CHUNK: int = 240  # CONIFER + PINE + OAK + SAKURA per 256 m chunk (~3660 / km2), frame-rate cap
 
 static var _lod0_meshes: Array[ArrayMesh] = []
 static var _lod1_meshes: Array[ArrayMesh] = []
@@ -34,30 +39,37 @@ static func ensure_resources() -> void:
 	var bark_a_diff := load("res://assets/textures/nature/bark_brown_01/bark_brown_01_diff_1k.jpg") as Texture2D
 	var bark_a_nor := load("res://assets/textures/nature/bark_brown_01/bark_brown_01_nor_gl_1k.jpg") as Texture2D
 	var bark_a_arm := load("res://assets/textures/nature/bark_brown_01/bark_brown_01_arm_1k.jpg") as Texture2D
-	var bark_b_diff := load("res://assets/textures/nature/bark_willow/bark_willow_diff_1k.jpg") as Texture2D
-	var bark_b_nor := load("res://assets/textures/nature/bark_willow/bark_willow_nor_gl_1k.jpg") as Texture2D
-	var bark_b_arm := load("res://assets/textures/nature/bark_willow/bark_willow_arm_1k.jpg") as Texture2D
 	var leaf_diff := load("res://assets/textures/ground/leafy_grass/leafy_grass_diffuse_1k.jpg") as Texture2D
 	var leaf_nor := load("res://assets/textures/ground/leafy_grass/leafy_grass_nor_gl_1k.jpg") as Texture2D
 	var leaf_arm := load("res://assets/textures/ground/leafy_grass/leafy_grass_arm_1k.jpg") as Texture2D
-	# Tree 1 / Tree 2 (tree-lowpoly pack) carry their own atlas: alpha leaf-branch cards + bark strip, UVs 1:1.
+	# Tree 1 (tree-lowpoly pack) carries its own atlas: alpha leaf-branch cards + bark strip, UVs 1:1.
 	var tree_atlas := load("res://assets/models/staging/tree-lowpoly/textures/Tree.png") as Texture2D
+	# coniferous_tree.glb (CC-BY-4.0) textures, extracted on import: alpha spruce-branch card + bark photo, UVs 1:1.
+	var con_needles := load("res://assets/models/nature/cc_by/coniferous_tree_0.png") as Texture2D
+	var con_bark := load("res://assets/models/nature/cc_by/coniferous_tree_1.jpg") as Texture2D
+	# Flat ARM (ao 1, rough 1, metal 0): an unset tex_arm reads white (metal 0.1), which made wet needles mirror the sky.
+	var arm_img := Image.create_empty(1, 1, false, Image.FORMAT_RGB8)
+	arm_img.fill(Color(1.0, 1.0, 0.0))
+	var flat_arm := ImageTexture.create_from_image(arm_img)
 
+	# [name, bark diff, nor, arm, leaf tint, height, wind, own leaf texture (alpha cards) or null, leaf roughness scale]
 	var tree_specs: Array[Array] = [
-		["tree_conifer", bark_a_diff, bark_a_nor, bark_a_arm, Color(0.96, 1.12, 0.94), 10.0, 0.06, true],
-		["tree_pine", bark_a_diff, bark_a_nor, bark_a_arm, Color(0.44, 0.66, 0.40), 12.5, 0.05, false],
-		["tree_oak", bark_b_diff, bark_b_nor, bark_b_arm, Color(0.96, 1.12, 0.94), 9.5, 0.07, true],
+		["tree_conifer", con_bark, null, flat_arm, Color(0.58, 0.70, 0.56), 12.0, 0.05, con_needles, 1.0],
+		["tree_pine", con_bark, null, flat_arm, Color(0.52, 0.64, 0.50), 14.5, 0.05, con_needles, 1.0],
+		["tree_oak", tree_atlas, null, null, Color(0.96, 1.12, 0.94), 9.5, 0.07, tree_atlas, 0.68],
 	]
 	for ti: int in tree_specs.size():
 		var sp: Array = tree_specs[ti]
 		var bark0: ShaderMaterial
 		var fol0: ShaderMaterial
-		if sp[7]:
-			bark0 = _fol_mat(foliage_shader, tree_atlas, null, null, Color(1.0, 0.92, 0.88), 1.0, 0.0, 0.02, sp[5], 0.92, 0.0, 0.0, 0.0)
-			fol0 = _fol_mat(foliage_shader, tree_atlas, null, null, sp[4], 1.0, 0.32, sp[6], sp[5], 0.68, 0.0, 0.25, 0.5)
+		if sp[7] != null:
+			bark0 = _fol_mat(foliage_shader, sp[1], null, sp[3], Color(1.0, 0.92, 0.88), 1.0, 0.0, 0.02, sp[5], 0.92, 0.0, 0.0, 0.0)
+			fol0 = _fol_mat(foliage_shader, sp[7], null, sp[3], sp[4], 1.0, 0.32, sp[6], sp[5], sp[8], 0.0, 0.25, 0.5)
+			if ti <= PINE:  # same needle cards
+				fol0.set_shader_parameter("wet_gloss", 0.15)
 		else:
 			bark0 = _fol_mat(foliage_shader, sp[1], sp[2], sp[3], Color(1.0, 0.90, 0.84), 2.5, 0.0, 0.02, sp[5], 0.92, 1.0, 0.0, 0.0)
-			fol0 = _fol_mat(foliage_shader, leaf_diff, leaf_nor, leaf_arm, sp[4], 1.6, 0.32, sp[6], sp[5], 0.68, 0.80, 0.25, 0.0)
+			fol0 = _fol_mat(foliage_shader, leaf_diff, leaf_nor, leaf_arm, sp[4], 1.6, 0.32, sp[6], sp[5], sp[8], 0.80, 0.25, 0.0)
 		var bark1 := bark0.duplicate() as ShaderMaterial
 		var fol1 := fol0.duplicate() as ShaderMaterial
 		_add_lod_pair("res://assets/models/nature/baked/%s" % sp[0], [bark0, fol0], [bark1, fol1], ti)
@@ -238,6 +250,7 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 				items[ti] = []
 			items[GRASS] = grass_chunks[ci]
 
+			var n_trees: int = 0
 			var c_min_y: float = 1e9
 			var c_max_y: float = -1e9
 			var x_base: float = cx * CHUNK_SIZE
@@ -253,7 +266,10 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 				y_cnt += 1
 
 			for type_i: int in TYPE_COUNT:
+				var is_tree: bool = type_i <= OAK or type_i == SAKURA
 				for _k: int in CAPS[type_i]:
+					if is_tree and n_trees >= MAX_TREES_CHUNK:
+						break
 					var lx: float = x_base + rng.randf() * CHUNK_SIZE
 					var lz: float = z_base + rng.randf() * CHUNK_SIZE
 					var gx: float = lx / cell + 1.0
@@ -264,7 +280,7 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 					var fz: float = gz - iz
 					var q: int = iz * m + ix
 					var bench: float = maxf(maxf(bw[q], bw[q + 1]), maxf(bw[q + m], bw[q + m + 1])) if not bw.is_empty() else 0.0
-					var bench_cut: float = 0.45 if (type_i <= OAK or type_i == SAKURA) else (0.82 if type_i <= FERN else 0.65)
+					var bench_cut: float = 0.45 if is_tree else (0.82 if type_i <= FERN else 0.65)
 					if bench > bench_cut:
 						continue
 					var y: float = lerpf(lerpf(h[q], h[q + 1], fx), lerpf(h[q + m], h[q + m + 1], fx), fz)
@@ -272,12 +288,14 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 					if y < 1.2 or (wl > TerrainFn.WATER_NONE + 1.0 and y < wl + 0.8):
 						continue
 					var ny: float = (2.0 * cell) / sqrt(pow(h[q - 1] - h[q + 1], 2.0) + pow(2.0 * cell, 2.0) + pow(h[q - m] - h[q + m], 2.0))
-					# Trees only on gentle ground (~20 deg): a 6 m tree on a steeper slope floats on one side.
-					var slope_cut: float = 0.94 if (type_i <= OAK or type_i == SAKURA) else (0.84 if type_i <= FERN else 0.72)
+					# Trees up to ~20 deg (ny 0.94); conifers inside FOREST up to ~35 deg (ny 0.82). Both pass the footprint check below.
+					var slope_cut: float = (0.82 if type_i == CONIFER else 0.94) if is_tree else (0.84 if type_i <= FERN else 0.72)
 					if ny < slope_cut:
 						continue
 					var w: PackedFloat32Array = TerrainFn.biome_weights(ox + lx, oz + lz)
 					if w[TerrainFn.CITY] > 0.25:
+						continue
+					if type_i == CONIFER and ny < 0.94 and w[TerrainFn.FOREST] < 0.5:
 						continue
 					if type_i == SAKURA and not _in_tokyo(ox + lx, oz + lz):
 						continue
@@ -300,13 +318,23 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 					else:
 						sc = rng.randf_range(0.60, 1.45)
 					var tint: float = rng.randf_range(0.86, 1.14)
-					if OsmWorld.enabled and RoadMesher.corridor_edge(ox + lx, oz + lz, y - 1.0, y + HEIGHT[type_i] * sc, CROWN[type_i] * sc + CLEAR_ZONE[type_i]) >= 0:
+					var y0: float = y - 0.14  # small clumps: base buried a little so it meets the slope
+					if is_tree:
+						# Footprint: lowest ground under the trunk and the four crown edges, so no side of the trunk floats.
+						var r: float = CROWN[type_i] * sc
+						var lo: float = minf(minf(_h_at(h, n, cell, lx + r, lz), _h_at(h, n, cell, lx - r, lz)), minf(_h_at(h, n, cell, lx, lz + r), _h_at(h, n, cell, lx, lz - r)))
+						lo = minf(lo, y)
+						if y - lo > BARE_TRUNK * HEIGHT[type_i] * sc:
+							continue
+						y0 = lo - TREE_SINK
+					if OsmWorld.enabled and RoadMesher.corridor_edge(ox + lx, oz + lz, y0 - 1.0, y0 + HEIGHT[type_i] * sc, CROWN[type_i] * sc + CLEAR_ZONE[type_i]) >= 0:
 						continue
 					var col := Color(tint * rng.randf_range(0.95, 1.04), tint * rng.randf_range(0.96, 1.06), tint * rng.randf_range(0.94, 1.02), 1.0)
-					var sink: float = 0.6 if (type_i <= OAK or type_i == SAKURA) else 0.14  # trunk base buried a little so it meets the slope
-					items[type_i].append([Vector3(lx, y - sink, lz), yaw, sc, col])
-					c_min_y = minf(c_min_y, y - 1.0)
-					c_max_y = maxf(c_max_y, y + (28.0 if type_i <= PINE else (16.0 if (type_i == OAK or type_i == SAKURA) else 3.0)))
+					items[type_i].append([Vector3(lx, y0, lz), yaw, sc, col])
+					if is_tree:
+						n_trees += 1
+					c_min_y = minf(c_min_y, y0 - 1.0)
+					c_max_y = maxf(c_max_y, (y0 + HEIGHT[type_i] * sc + 1.0) if is_tree else y + 3.0)
 					y_sum += y
 					y_cnt += 1
 
@@ -356,6 +384,17 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 	return chunks
 
 
+## Bilinear height of the (n + 2)^2 margin grid at tile-local (lx, lz), clamped to the margin ring.
+static func _h_at(h: PackedFloat32Array, n: int, cell: float, lx: float, lz: float) -> float:
+	var m: int = n + 2
+	var gx: float = clampf(lx / cell + 1.0, 0.0, m - 1.001)
+	var gz: float = clampf(lz / cell + 1.0, 0.0, m - 1.001)
+	var ix: int = int(gx)
+	var iz: int = int(gz)
+	var q: int = iz * m + ix
+	return lerpf(lerpf(h[q], h[q + 1], gx - ix), lerpf(h[q + m], h[q + m + 1], gx - ix), gz - iz)
+
+
 ## Sakura only inside the Tokyo region bounds (data/world/regions/tokyo_hakone.json bounds_m, metres).
 static func _in_tokyo(wx: float, wz: float) -> bool:
 	return wx >= 1024.0 and wx <= 15600.0 and wz >= -14200.0 and wz <= 2600.0
@@ -365,8 +404,8 @@ static func _biome_prob(type_i: int, w: PackedFloat32Array, y: float) -> float:
 	match type_i:
 		SAKURA:
 			return w[TerrainFn.COUNTRY] * 0.22 + w[TerrainFn.HILLS] * 0.10 + w[TerrainFn.COAST] * 0.18
-		CONIFER:
-			return w[TerrainFn.COUNTRY] * 0.08 + w[TerrainFn.HILLS] * 0.24 + w[TerrainFn.FOREST] * 0.94 + w[TerrainFn.MOUNTAIN] * (0.20 if y < 235.0 else 0.02) + w[TerrainFn.COAST] * 0.03
+		CONIFER:  # CAPS 192 (was 128): non-forest terms scaled by 2/3 so only FOREST gets denser
+			return w[TerrainFn.COUNTRY] * 0.053 + w[TerrainFn.HILLS] * 0.16 + w[TerrainFn.FOREST] * 1.4 + w[TerrainFn.MOUNTAIN] * (0.133 if y < 235.0 else 0.013) + w[TerrainFn.COAST] * 0.02
 		PINE:
 			return w[TerrainFn.COUNTRY] * 0.05 + w[TerrainFn.HILLS] * 0.18 + w[TerrainFn.FOREST] * 0.90 + w[TerrainFn.MOUNTAIN] * (0.16 if y < 220.0 else 0.01)
 		OAK:
