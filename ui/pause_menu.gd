@@ -123,6 +123,10 @@ func _sync_from_settings() -> void:
 		elif ctrl is OptionButton:
 			if k == "car_id":
 				(ctrl as OptionButton).selected = maxi(CarRegistry.available_ids().find(str(v)), 0)
+			elif k == "map_id":
+				(ctrl as OptionButton).selected = maxi(MAP_IDS.find(str(v)), 0)
+			elif k == "autopilot_max_kmh":
+				(ctrl as OptionButton).selected = clampi(roundi((float(v) - 30.0) / 10.0), 0, 17)
 			elif k == "weather_mode":
 				var modes: PackedStringArray = ["clear", "overcast", "rain"]
 				var mi: int = modes.find(str(v))
@@ -269,10 +273,14 @@ func _build_controls_tab() -> void:
 	_add_slider(vb, "Steering Sensitivity", "steer_sensitivity", 0.5, 1.5, 0.05, "%.2fx")
 	_add_slider(vb, "Drift Countersteer Assist", "countersteer_assist", 0.0, 1.0, 0.05, "%.2f")
 	var info := Label.new()
-	info.text = "Keys: WASD/Arrows Drive  •  Space Handbrake  •  G Drift Mode  •  Shift DRS  •  C Camera  •  Q/E Look L/R  •  M Map  •  T +1h  •  R Respawn  •  N/B/V Radio"
+	info.text = "Keys: WASD/Arrows Drive  •  Space Handbrake  •  G Drift Mode  •  Shift DRS  •  C Camera  •  Q/E Look L/R  •  M Map  •  T +1h  •  R Respawn  •  N/B/V Radio  •  F6 Autopilot"
 	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info.add_theme_color_override("font_color", TEXT_DIM)
 	vb.add_child(info)
+
+
+const MAP_LABELS: PackedStringArray = ["Horizon Triland", "Lofoten, Norway"]
+const MAP_IDS: PackedStringArray = ["triland", "lofoten"]
 
 
 func _build_gameplay_tab() -> void:
@@ -312,6 +320,22 @@ func _build_gameplay_tab() -> void:
 	for pair: Array in [["Morning (8h)", 8.0], ["Afternoon (17h)", 17.0], ["Dusk (19h)", 19.2], ["Night (23h)", 23.0]]:
 		thbox.add_child(_btn(pair[0], _on_time_btn.bind(float(pair[1]))))
 	_add_check(vb, "Companion Stub (P)", "companion_visible")
+	var mrow := _row(vb, "Map (applies on next start)", "Restart the game to load the other map.")
+	var mopt := OptionButton.new()
+	for mn: String in MAP_LABELS:
+		mopt.add_item(mn)
+	mopt.custom_minimum_size.x = 220.0
+	mopt.item_selected.connect(func(idx: int) -> void: _set_setting("map_id", MAP_IDS[idx]))
+	mrow.add_child(mopt)
+	_ctrls["map_id"] = mopt
+	var arow := _row(vb, "Autopilot max speed", "Top speed for player autopilot (F6 toggles; steering/pedals take over).")
+	var aopt := OptionButton.new()
+	for kmh: int in range(30, 201, 10):
+		aopt.add_item("%d km/h" % kmh)
+	aopt.custom_minimum_size.x = 220.0
+	aopt.item_selected.connect(func(idx: int) -> void: _set_setting("autopilot_max_kmh", 30.0 + 10.0 * idx))
+	arow.add_child(aopt)
+	_ctrls["autopilot_max_kmh"] = aopt
 
 
 func _on_time_btn(hour: float) -> void:

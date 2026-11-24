@@ -11,6 +11,13 @@ const MAP_DIRS: Dictionary = {
 	"triland": "res://data/world/baked/",
 	"lofoten": "res://data/world/lofoten/",
 }
+const MAP_NAMES: Dictionary = {
+	"triland": "Horizon Triland",
+	"lofoten": "Lofoten, Norway",
+}
+## Same file/section/key as Settings.save_settings(); read directly because this static init can run before the
+## Settings autoload has loaded its values.
+const SETTINGS_PATH: String = "user://settings.cfg"
 const NONE: float = -9999.0
 
 static var enabled: bool = true
@@ -27,18 +34,37 @@ const WATER_CELL: float = 256.0
 
 
 static func _static_init() -> void:
+	var chosen: String = ""  # precedence: --map=<id>, then saved map_id, then triland
 	for a: String in OS.get_cmdline_args() + OS.get_cmdline_user_args():
 		if a == "--world=old":
 			enabled = false
 		if a.begins_with("--map="):
-			var mid: String = a.substr(6)
-			if MAP_DIRS.has(mid) and FileAccess.file_exists(String(MAP_DIRS[mid]) + "meta.json"):
-				DIR = MAP_DIRS[mid]
-			else:
-				push_warning("MAP %s is not built yet (no meta.json); using triland" % mid)
-				print("MAP %s not built; using triland" % mid)
+			chosen = a.substr(6)
+	if chosen == "":
+		chosen = _saved_map_id()
+	if chosen != "" and chosen != "triland":
+		if MAP_DIRS.has(chosen) and FileAccess.file_exists(String(MAP_DIRS[chosen]) + "meta.json"):
+			DIR = MAP_DIRS[chosen]
+		else:
+			push_warning("MAP %s is not built yet (no meta.json); using triland" % chosen)
+			print("MAP %s not built; using triland" % chosen)
 	if enabled:
 		_load()
+
+
+static func _saved_map_id() -> String:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) != OK:
+		return ""
+	return str(cfg.get_value("gameplay", "map_id", ""))
+
+
+## Display name of the map in DIR ("Horizon Triland" or "Lofoten, Norway").
+static func map_name() -> String:
+	for id: String in MAP_DIRS:
+		if String(MAP_DIRS[id]) == DIR:
+			return String(MAP_NAMES.get(id, "Horizon Triland"))
+	return "Horizon Triland"
 
 
 static func _load() -> void:

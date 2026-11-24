@@ -8,6 +8,7 @@ const WHEELBASE: float = 2.7  # m, all four cars are 2.6-2.8
 var edge: int = 0
 var idx: int = 10
 var dir: int = 1
+var max_speed: float = 1e3  # m/s cap on the target speed; the player autopilot sets it, --autodrive leaves it open
 
 
 func sync_to_world(wpos: Vector3, fwd: Vector3 = Vector3.ZERO) -> void:
@@ -56,6 +57,8 @@ func drive(car: Car) -> void:
 	car.in_steer = clampf(wheel / deg_to_rad(car._max_steer_deg(car.speed_kmh)), -1.0, 1.0)
 
 	var v_target: float = _target_speed(car.speed)
+	if max_speed < 1e3:
+		v_target = minf(v_target, junction_cap())
 	var err: float = v_target - car.speed
 	if err > 1.5:
 		car.in_throttle = clampf(err * 0.14, 0.15, 0.95)
@@ -195,4 +198,4 @@ func _target_speed(_cur_speed: float) -> float:
 			continue
 		var r: float = (a.length() + b.length()) * 0.5 / ang
 		v_max = minf(v_max, sqrt(0.95 * 9.81 * r + 2.0 * 6.0 * maxf(s - 10.0, 0.0)))
-	return maxf(v_max, 36.0 / 3.6)
+	return minf(maxf(v_max, 36.0 / 3.6), max_speed)

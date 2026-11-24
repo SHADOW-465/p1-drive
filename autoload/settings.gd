@@ -10,9 +10,11 @@ const KEYS: Dictionary = {
 	"throttle": [KEY_W, KEY_UP], "brake": [KEY_S, KEY_DOWN],
 	"steer_left": [KEY_A, KEY_LEFT], "steer_right": [KEY_D, KEY_RIGHT],
 	"handbrake": [KEY_SPACE], "drs": [KEY_SHIFT], "camera_toggle": [KEY_C],
-	"respawn": [KEY_R], "radio_next": [KEY_N], "radio_prev": [KEY_B], "radio_toggle": [KEY_M],
-	"time_skip": [KEY_T], "fps_toggle": [KEY_F3], "pause": [KEY_ESCAPE], "companion_toggle": [KEY_P],
-	"drift_toggle": [KEY_G],
+	"respawn": [KEY_R], "radio_next": [KEY_N], "radio_prev": [KEY_B], "radio_toggle": [KEY_V],
+	"map_toggle": [KEY_M], "time_skip": [KEY_T], "fps_toggle": [KEY_F3], "pause": [KEY_ESCAPE],
+	"companion_toggle": [KEY_P], "drift_toggle": [KEY_G],
+	"look_left": [KEY_Q], "look_right": [KEY_E],
+	"autopilot_toggle": [KEY_F6],
 }
 const PAD_BUTTONS: Dictionary = {
 	"handbrake": 0, "drs": 10, "camera_toggle": 3, "respawn": 4, "radio_next": 14,
@@ -85,6 +87,7 @@ var fullscreen: bool = false
 var vsync: bool = true
 var fov_offset: float = 0.0
 var fps_visible: bool = false
+var minimap_visible: bool = true
 
 # Audio
 var master_vol: float = 1.0
@@ -97,9 +100,12 @@ var countersteer_assist: float = 0.5
 
 # Gameplay
 var auto_headlights: bool = true
+var car_id: String = "mclaren_p1_vecarz"  # data/cars.json id; CarRegistry.resolve() falls back when the asset is missing
 var weather_mode: String = "clear"
 var companion_visible: bool = false
 var music_dir: String = ""
+var map_id: String = "triland"  # OsmWorld reads this from CONFIG_PATH at start-up (applies on next start)
+var autopilot_max_kmh: float = 90.0
 
 var _high_handlers: Array[Callable] = []
 var _headless: bool = false
@@ -177,10 +183,12 @@ func snapshot() -> Dictionary:
 		"aa_mode": aa_mode, "glow": glow, "ssao": ssao, "ssr": ssr, "reflections": reflections,
 		"draw_distance": draw_distance, "scatter_density": scatter_density, "scatter_range": scatter_range,
 		"motion_blur": motion_blur, "fullscreen": fullscreen, "vsync": vsync,
-		"fov_offset": fov_offset, "fps_visible": fps_visible, "master_vol": master_vol,
+		"fov_offset": fov_offset, "fps_visible": fps_visible, "minimap_visible": minimap_visible,
+		"master_vol": master_vol,
 		"sfx_vol": sfx_vol, "music_vol": music_vol, "steer_sensitivity": steer_sensitivity,
 		"countersteer_assist": countersteer_assist, "auto_headlights": auto_headlights,
-		"weather_mode": weather_mode, "companion_visible": companion_visible, "music_dir": music_dir,
+		"weather_mode": weather_mode, "companion_visible": companion_visible, "music_dir": music_dir, "car_id": car_id, "map_id": map_id,
+		"autopilot_max_kmh": autopilot_max_kmh,
 	}
 
 
@@ -199,7 +207,7 @@ func load_settings() -> void:
 	for k: String in ["resolution_scale", "shadow_quality", "aa_mode", "glow", "ssao", "ssr", "reflections", "draw_distance", "scatter_density", "scatter_range", "motion_blur"]:
 		if cfg.has_section_key("graphics", k):
 			set(k, cfg.get_value("graphics", k))
-	for k: String in ["fullscreen", "vsync", "fov_offset", "fps_visible"]:
+	for k: String in ["fullscreen", "vsync", "fov_offset", "fps_visible", "minimap_visible"]:
 		if cfg.has_section_key("display", k):
 			set(k, cfg.get_value("display", k))
 	for k: String in ["master_vol", "sfx_vol", "music_vol"]:
@@ -208,9 +216,11 @@ func load_settings() -> void:
 	for k: String in ["steer_sensitivity", "countersteer_assist"]:
 		if cfg.has_section_key("controls", k):
 			set(k, cfg.get_value("controls", k))
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh"]:
 		if cfg.has_section_key("gameplay", k):
 			set(k, cfg.get_value("gameplay", k))
+	if cfg.has_section_key("gameplay", "autopilot_max_kmh"):
+		autopilot_max_kmh = clampf(float(cfg.get_value("gameplay", "autopilot_max_kmh")), 30.0, 200.0)
 	if music_dir == "":
 		music_dir = _default_music_dir()
 
@@ -219,13 +229,13 @@ func save_settings() -> void:
 	var cfg := ConfigFile.new()
 	for k: String in ["preset", "resolution_scale", "shadow_quality", "aa_mode", "glow", "ssao", "ssr", "reflections", "draw_distance", "scatter_density", "scatter_range", "motion_blur"]:
 		cfg.set_value("graphics", k, get(k))
-	for k: String in ["fullscreen", "vsync", "fov_offset", "fps_visible"]:
+	for k: String in ["fullscreen", "vsync", "fov_offset", "fps_visible", "minimap_visible"]:
 		cfg.set_value("display", k, get(k))
 	for k: String in ["master_vol", "sfx_vol", "music_vol"]:
 		cfg.set_value("audio", k, get(k))
 	for k: String in ["steer_sensitivity", "countersteer_assist"]:
 		cfg.set_value("controls", k, get(k))
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh"]:
 		cfg.set_value("gameplay", k, get(k))
 	cfg.save(CONFIG_PATH)
 
@@ -235,11 +245,16 @@ func apply_all(root: Node = null) -> void:
 	_apply_display_and_viewport()
 	var scene_root: Node = root if root != null else (get_tree().current_scene if is_inside_tree() else null)
 	if scene_root != null:
+		var we: WorldEnvironment = null
 		var env: Environment = null
 		var sun: DirectionalLight3D = null
 		for n: Node in scene_root.find_children("*", "WorldEnvironment", true, false):
-			env = (n as WorldEnvironment).environment
+			we = n as WorldEnvironment
+			env = we.environment
 			break
+		if we != null and we.camera_attributes is CameraAttributesPractical:
+			var is_fwd_ae: bool = RenderingServer.get_current_rendering_method() == "forward_plus"
+			(we.camera_attributes as CameraAttributesPractical).auto_exposure_enabled = is_fwd_ae and (preset != "low")
 		for n: Node in scene_root.find_children("*", "DirectionalLight3D", true, false):
 			sun = n as DirectionalLight3D
 			break
@@ -252,32 +267,55 @@ func apply_graphics_to_world(env: Environment, sun: DirectionalLight3D, cam: Cam
 	var is_fwd: bool = RenderingServer.get_current_rendering_method() == "forward_plus"
 	if env != null:
 		env.glow_enabled = glow
-		env.fog_depth_end = clampf(draw_distance * 0.9, 1200.0, 4200.0)
-		env.fog_depth_begin = env.fog_depth_end * 0.11
+		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC if preset == "low" else Environment.TONE_MAPPER_ACES
+		if env.sky != null:
+			if preset == "low":
+				env.sky.radiance_size = Sky.RADIANCE_SIZE_64
+			elif is_high():
+				env.sky.radiance_size = Sky.RADIANCE_SIZE_256
+			else:
+				env.sky.radiance_size = Sky.RADIANCE_SIZE_128
 		if reflections == 0:
 			env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 			env.ambient_light_sky_contribution = 0.0
 			env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 		else:
 			env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-			env.ambient_light_sky_contribution = 0.65 if reflections == 1 else 1.0
+			env.ambient_light_sky_contribution = 0.70 if preset == "low" else (0.90 if reflections == 1 else 1.0)
 			env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 		if is_fwd:
 			env.ssao_enabled = ssao
+			env.ssil_enabled = ssao and is_high()
+			env.sdfgi_enabled = is_high()
 			env.ssr_enabled = ssr
+			env.volumetric_fog_enabled = (preset != "low")
 	if sun != null:
 		sun.shadow_enabled = shadow_quality > 0
 		var sizes: PackedInt32Array = [512, 1024, 2048, 4096]
 		if not _headless:
 			RenderingServer.directional_shadow_atlas_set_size(sizes[clampi(shadow_quality, 0, 3)], true)
-		var dists: PackedFloat32Array = [0.0, 40.0, 70.0, 120.0]
+		var dists: PackedFloat32Array = [0.0, 85.0, 175.0, 320.0]
 		sun.directional_shadow_max_distance = dists[clampi(shadow_quality, 0, 3)]
+		sun.directional_shadow_fade_start = 0.85
 		if shadow_quality <= 1:
 			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+			sun.directional_shadow_blend_splits = false
+			sun.shadow_bias = 0.05
+			sun.shadow_normal_bias = 1.8
 		elif shadow_quality == 2:
 			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			sun.directional_shadow_split_1 = 0.16
+			sun.directional_shadow_blend_splits = true
+			sun.shadow_bias = 0.03
+			sun.shadow_normal_bias = 1.4
 		else:
 			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun.directional_shadow_split_1 = 0.07
+			sun.directional_shadow_split_2 = 0.22
+			sun.directional_shadow_split_3 = 0.50
+			sun.directional_shadow_blend_splits = true
+			sun.shadow_bias = 0.025
+			sun.shadow_normal_bias = 1.2
 	if cam != null:
 		cam.far = draw_distance
 	var high_on: bool = is_high()

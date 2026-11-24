@@ -11,7 +11,10 @@ var full_map: FullMap
 var _fade: ColorRect
 var _boot_ready: bool = false
 var _fade_a: float = 1.0
+const AUTOPILOT_OVERRIDE_DEADZONE: float = 0.15
+
 var _autodrive: Autodrive = null
+var _autopilot: Autodrive = null  # player autopilot (F6); null = off. Separate from the --autodrive test driver.
 var spawn: Transform3D
 var _frames: int = 0
 var _shot_at: int = 0
@@ -140,7 +143,42 @@ func _swap_car(id: String) -> void:
 	_respawn()
 
 
+func _set_autopilot(on: bool) -> void:
+	if on == (_autopilot != null) or _autodrive != null:
+		return
+	if on:
+		var wpos: Vector3 = Origin.to_world(car.position)
+		if RoadGraph.e_pts.is_empty() or RoadGraph.nearest_point(wpos, 30.0).is_empty():
+			return  # no road under the car to follow
+		_autopilot = Autodrive.new()
+		_autopilot.sync_to_world(wpos, -car.global_basis.z)
+		_autopilot.max_speed = Settings.autopilot_max_kmh / 3.6
+	else:
+		_autopilot = null
+		car.in_throttle = 0.0
+		car.in_brake = 0.0
+		car.in_steer = 0.0
+	car.player_controlled = _autopilot == null
+	if hud != null:
+		hud.autopilot_kmh = Settings.autopilot_max_kmh if _autopilot != null else 0.0
+
+
+func _autopilot_step() -> void:
+	# any real pedal/steer input hands control back
+	if Input.get_action_strength("throttle") > AUTOPILOT_OVERRIDE_DEADZONE \
+			or Input.get_action_strength("brake") > AUTOPILOT_OVERRIDE_DEADZONE \
+			or Input.get_action_strength("steer_left") > AUTOPILOT_OVERRIDE_DEADZONE \
+			or Input.get_action_strength("steer_right") > AUTOPILOT_OVERRIDE_DEADZONE:
+		_set_autopilot(false)
+		return
+	_autopilot.max_speed = Settings.autopilot_max_kmh / 3.6
+	if hud != null:
+		hud.autopilot_kmh = Settings.autopilot_max_kmh
+	_autopilot.drive(car)
+
+
 func _respawn() -> void:
+	_set_autopilot(false)
 	var wpos: Vector3 = Origin.to_world(car.position)
 	var xf: Transform3D = spawn
 	var to_car: Vector3 = car.global_transform.basis.z * -1.0
@@ -185,6 +223,12 @@ func _physics_process(dt: float) -> void:
 		_fall_guard()
 	if _autodrive != null:
 		_autodrive.drive(car)
+	elif Input.is_action_just_pressed("autopilot_toggle"):
+		_set_autopilot(_autopilot == null)
+		if _autopilot != null:
+			_autopilot.drive(car)
+	elif _autopilot != null:
+		_autopilot_step()
 
 
 ## Road deck when we are on one (including a river road built above the carve);

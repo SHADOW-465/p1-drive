@@ -253,7 +253,7 @@ static func _calc_rect(pts: PackedVector2Array) -> Rect2:
 
 static func nearest_region_name(xz: Vector2) -> String:
 	if OsmWorld.enabled:
-		var best: String = "Horizon Triland"
+		var best: String = OsmWorld.map_name()
 		var best_d: float = 1.0e12
 		for l: Dictionary in OsmWorld.meta.get("labels", []):
 			var p: Array = l["pos"]

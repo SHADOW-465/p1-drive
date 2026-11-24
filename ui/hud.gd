@@ -5,8 +5,10 @@ extends Control
 
 var car: Car
 var sky: DayNight
+var autopilot_kmh: float = 0.0  # > 0 while the player autopilot is on (set by main.gd)
 
 var _radio_lbl: Label
+var _ap_lbl: Label
 var _fps_lbl: Label
 var _speedo: Speedo
 var _minimap: Minimap
@@ -66,6 +68,9 @@ func _process(dt: float) -> void:
 	if _fps_lbl.visible:
 		_fps_lbl.text = "FPS %d" % Engine.get_frames_per_second()
 	_radio_lbl.text = _format_top_left()
+	_ap_lbl.visible = autopilot_kmh > 0.0
+	if _ap_lbl.visible:
+		_ap_lbl.text = "AUTOPILOT  %d km/h" % roundi(autopilot_kmh)
 	if car == null:
 		return
 	var fwd: Vector3 = -car.global_basis.z
@@ -83,6 +88,19 @@ func _build_ui() -> void:
 	_radio_lbl.add_theme_constant_override("shadow_offset_x", 1)
 	_radio_lbl.add_theme_constant_override("shadow_offset_y", 1)
 	add_child(_radio_lbl)
+
+	_ap_lbl = Label.new()
+	_ap_lbl.set_anchors_preset(PRESET_TOP_WIDE)
+	_ap_lbl.offset_top = 14.0
+	_ap_lbl.offset_bottom = 40.0
+	_ap_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_ap_lbl.visible = false
+	_ap_lbl.add_theme_font_size_override("font_size", 14)
+	_ap_lbl.add_theme_color_override("font_color", Color(0.90, 0.92, 0.96, 0.90))
+	_ap_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.65))
+	_ap_lbl.add_theme_constant_override("shadow_offset_x", 1)
+	_ap_lbl.add_theme_constant_override("shadow_offset_y", 1)
+	add_child(_ap_lbl)
 
 	_fps_lbl = Label.new()
 	_fps_lbl.set_anchors_preset(PRESET_TOP_RIGHT)
