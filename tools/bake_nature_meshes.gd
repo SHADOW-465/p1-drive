@@ -3,6 +3,8 @@ extends SceneTree
 ## into res://assets/models/nature/baked/ for fast MultiMesh instancing.
 
 const OUT_DIR: String = "res://assets/models/nature/baked"
+## "Tree 1 and 2.fbx" has one material on Tree.png: leaf cards left of this u, bark strip right of it.
+const TREE_ATLAS_BARK_U: float = 0.667
 
 var _done: bool = false
 
@@ -22,16 +24,16 @@ func _process(_dt: float) -> bool:
 
 	# User-supplied trees (run with: -- user_trees)
 	if OS.get_cmdline_user_args().has("user_trees"):
-		_bake_glb_tree("res://assets/models/staging/tree-lowpoly/source/Tree 1 and 2.fbx", "tree_conifer", 10.0, "Tree 2")
-		_bake_glb_tree("res://assets/models/staging/mmc-trees/source/mmc-trees-flowers-grass.fbx", "tree_oak", 9.5, "tree-stylized-01")
+		_bake_glb_tree("res://assets/models/staging/tree-lowpoly/source/Tree 1 and 2.fbx", "tree_conifer", 10.0, "Tree 2", TREE_ATLAS_BARK_U)
+		_bake_glb_tree("res://assets/models/staging/tree-lowpoly/source/Tree 1 and 2.fbx", "tree_oak", 9.5, "Tree 1", TREE_ATLAS_BARK_U)
 		_bake_glb_tree("res://assets/models/staging/sakura/source/Sakura/Sakura/Sakura.fbx", "tree_sakura", 9.0)
 		print("USER TREES BAKE DONE")
 		quit(0)
 		return true
 
 	_bake_glb_tree("res://assets/models/staging/mmc-trees/source/mmc-trees-flowers-grass.fbx", "tree_pine", 12.5, "tree-stylized-04-green")
-	_bake_glb_tree("res://assets/models/staging/tree-lowpoly/source/Tree 1 and 2.fbx", "tree_conifer", 10.0, "Tree 2")
-	_bake_glb_tree("res://assets/models/staging/mmc-trees/source/mmc-trees-flowers-grass.fbx", "tree_oak", 9.5, "tree-stylized-01")
+	_bake_glb_tree("res://assets/models/staging/tree-lowpoly/source/Tree 1 and 2.fbx", "tree_conifer", 10.0, "Tree 2", TREE_ATLAS_BARK_U)
+	_bake_glb_tree("res://assets/models/staging/tree-lowpoly/source/Tree 1 and 2.fbx", "tree_oak", 9.5, "Tree 1", TREE_ATLAS_BARK_U)
 	_bake_ph_clump("res://assets/models/nature/shrub_03/shrub_03.gltf", "shrub", [0, 1], 1.35, 0.04, 0.14)
 	_bake_ph_clump("res://assets/models/nature/fern_02/fern_02.gltf", "fern", [0], 0.95, 0.03, 0.22)
 	_bake_grass_patch()
@@ -44,7 +46,9 @@ func _process(_dt: float) -> bool:
 
 ## Bakes a CC0 GLB tree (wood + green materials) at target_height metres.
 ## LOD0 keeps the full mesh; LOD1 is a light decimation so the trees keep their shape at range.
-func _bake_glb_tree(path: String, out_name: String, target_height: float, mesh_name: String = "") -> void:
+## bark_u_min < 1: single-material atlas tree, split per triangle by UV (bark = u >= bark_u_min) and no LOD1
+## decimation, since vertex clustering tears the alpha leaf cards apart.
+func _bake_glb_tree(path: String, out_name: String, target_height: float, mesh_name: String = "", bark_u_min: float = 2.0) -> void:
 	var ps: PackedScene = load(path) as PackedScene
 	var root: Node = ps.instantiate()
 	var mis: Array[MeshInstance3D] = []
@@ -59,13 +63,21 @@ func _bake_glb_tree(path: String, out_name: String, target_height: float, mesh_n
 			var mat: Material = mi.get_active_material(si)
 			var nm: String = mat.resource_name.to_lower() if mat != null else ""
 			var is_bark: bool = "wood" in nm or "bark" in nm or "trunk" in nm
-			_append_surface(surfs[0 if is_bark else 1], mi.mesh.surface_get_arrays(si), xf, Color.WHITE)
+			var arr: Array = mi.mesh.surface_get_arrays(si)
+			if bark_u_min < 1.0 and not is_bark:
+				var parts: Array = _split_by_u(arr, bark_u_min)
+				for k: int in 2:
+					if not (parts[k][Mesh.ARRAY_INDEX] as PackedInt32Array).is_empty():
+						_append_surface(surfs[k], parts[k], xf, Color.WHITE)
+				continue
+			_append_surface(surfs[0 if is_bark else 1], arr, xf, Color.WHITE)
 	root.free()
 	var b: AABB = _aabb(surfs)
 	var sc: float = target_height / maxf(b.size.y, 0.001)
 	_center_and_ground(surfs, sc)
 	var lod0 := _build_mesh([surfs[0], surfs[1]])
-	var lod1 := _build_mesh([_decimate(surfs[0], 0.25), _decimate(surfs[1], 0.35)])
+	var atlas: bool = bark_u_min < 1.0
+	var lod1 := _build_mesh([_decimate(surfs[0], 0.0 if atlas else 0.25), _decimate(surfs[1], 0.0 if atlas else 0.35)])
 	ResourceSaver.save(lod0, OUT_DIR.path_join("%s_lod0.res" % out_name))
 	ResourceSaver.save(lod1, OUT_DIR.path_join("%s_lod1.res" % out_name))
 	print("%s: lod0=%d tris, lod1=%d tris, size=%s" % [out_name, _tri_count(lod0), _tri_count(lod1), _aabb(surfs).size])
@@ -252,6 +264,26 @@ func _append_surface(dst: Dictionary, arr: Array, xf: Transform3D, tint: Color) 
 	else:
 		for k: int in v.size():
 			di.append(base + k)
+
+
+## Two copies of a surface's arrays: [bark triangles (mean u >= u_min), the rest]. Unused vertices are left in;
+## _build_mesh keeps them but they cost nothing visible on an ~800-tri tree.
+func _split_by_u(arr: Array, u_min: float) -> Array:
+	var u: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
+	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+	var bark := PackedInt32Array()
+	var leaf := PackedInt32Array()
+	for t: int in range(0, idx.size(), 3):
+		var tri: PackedInt32Array = idx.slice(t, t + 3)
+		if (u[tri[0]].x + u[tri[1]].x + u[tri[2]].x) / 3.0 >= u_min:
+			bark.append_array(tri)
+		else:
+			leaf.append_array(tri)
+	var a_bark: Array = arr.duplicate()
+	var a_leaf: Array = arr.duplicate()
+	a_bark[Mesh.ARRAY_INDEX] = bark
+	a_leaf[Mesh.ARRAY_INDEX] = leaf
+	return [a_bark, a_leaf]
 
 
 func _surf_to_arrays(s: Dictionary) -> Array:

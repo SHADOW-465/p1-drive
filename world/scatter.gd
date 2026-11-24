@@ -16,7 +16,7 @@ const VIS_LOD1_START: PackedFloat32Array = [120.0, 120.0, 120.0, 0.0, 0.0, 80.0,
 const VIS_MAX_END: PackedFloat32Array = [999.0, 999.0, 999.0, 120.0, 90.0, 999.0, 80.0, 999.0]
 # Scale-1 crown half extent and height of each LOD0 mesh (baked .res AABBs) and the clear zone kept between it and a road's
 # shoulder: no trunk, crown, shrub or rock stands in a road corridor (RoadMesher.corridor_edge).
-const CROWN: PackedFloat32Array = [2.95, 4.17, 3.8, 0.5, 1.2, 2.2, 0.4, 4.2]  # half width of baked tree AABBs (synced Nov 22)
+const CROWN: PackedFloat32Array = [2.95, 4.17, 2.99, 0.5, 1.2, 2.2, 0.4, 4.2]  # half width of baked tree AABBs (OAK = Tree 1, synced Nov 25)
 const HEIGHT: PackedFloat32Array = [10.0, 12.5, 9.5, 1.6, 1.2, 1.2, 0.55, 9.0]
 const CLEAR_ZONE: PackedFloat32Array = [2.0, 2.0, 2.0, 0.6, 0.4, 1.0, 0.2, 2.0]
 
@@ -40,16 +40,24 @@ static func ensure_resources() -> void:
 	var leaf_diff := load("res://assets/textures/ground/leafy_grass/leafy_grass_diffuse_1k.jpg") as Texture2D
 	var leaf_nor := load("res://assets/textures/ground/leafy_grass/leafy_grass_nor_gl_1k.jpg") as Texture2D
 	var leaf_arm := load("res://assets/textures/ground/leafy_grass/leafy_grass_arm_1k.jpg") as Texture2D
+	# Tree 1 / Tree 2 (tree-lowpoly pack) carry their own atlas: alpha leaf-branch cards + bark strip, UVs 1:1.
+	var tree_atlas := load("res://assets/models/staging/tree-lowpoly/textures/Tree.png") as Texture2D
 
 	var tree_specs: Array[Array] = [
-		["tree_conifer", bark_a_diff, bark_a_nor, bark_a_arm, Color(0.40, 0.62, 0.36), 10.0, 0.06],
-		["tree_pine", bark_a_diff, bark_a_nor, bark_a_arm, Color(0.44, 0.66, 0.40), 12.5, 0.05],
-		["tree_oak", bark_b_diff, bark_b_nor, bark_b_arm, Color(0.50, 0.78, 0.44), 9.5, 0.07],
+		["tree_conifer", bark_a_diff, bark_a_nor, bark_a_arm, Color(0.96, 1.12, 0.94), 10.0, 0.06, true],
+		["tree_pine", bark_a_diff, bark_a_nor, bark_a_arm, Color(0.44, 0.66, 0.40), 12.5, 0.05, false],
+		["tree_oak", bark_b_diff, bark_b_nor, bark_b_arm, Color(0.96, 1.12, 0.94), 9.5, 0.07, true],
 	]
 	for ti: int in tree_specs.size():
 		var sp: Array = tree_specs[ti]
-		var bark0 := _fol_mat(foliage_shader, sp[1], sp[2], sp[3], Color(1.0, 0.90, 0.84), 2.5, 0.0, 0.02, sp[5], 0.92, 1.0, 0.0, 0.0)
-		var fol0 := _fol_mat(foliage_shader, leaf_diff, leaf_nor, leaf_arm, sp[4], 1.6, 0.32, sp[6], sp[5], 0.68, 0.80, 0.25, 0.0)
+		var bark0: ShaderMaterial
+		var fol0: ShaderMaterial
+		if sp[7]:
+			bark0 = _fol_mat(foliage_shader, tree_atlas, null, null, Color(1.0, 0.92, 0.88), 1.0, 0.0, 0.02, sp[5], 0.92, 0.0, 0.0, 0.0)
+			fol0 = _fol_mat(foliage_shader, tree_atlas, null, null, sp[4], 1.0, 0.32, sp[6], sp[5], 0.68, 0.0, 0.25, 0.5)
+		else:
+			bark0 = _fol_mat(foliage_shader, sp[1], sp[2], sp[3], Color(1.0, 0.90, 0.84), 2.5, 0.0, 0.02, sp[5], 0.92, 1.0, 0.0, 0.0)
+			fol0 = _fol_mat(foliage_shader, leaf_diff, leaf_nor, leaf_arm, sp[4], 1.6, 0.32, sp[6], sp[5], 0.68, 0.80, 0.25, 0.0)
 		var bark1 := bark0.duplicate() as ShaderMaterial
 		var fol1 := fol0.duplicate() as ShaderMaterial
 		_add_lod_pair("res://assets/models/nature/baked/%s" % sp[0], [bark0, fol0], [bark1, fol1], ti)
