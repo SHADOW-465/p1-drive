@@ -240,7 +240,6 @@ func _on_origin_shift(d: Vector3) -> void:
 		return  # swapped out this frame, freed at its end
 	global_position -= d
 	reset_physics_interpolation()
-	($Lights as CarLights).shift(d)
 	var drift_fx := get_node_or_null("Drift") as CarDrift
 	if drift_fx != null:
 		drift_fx.shift(d)

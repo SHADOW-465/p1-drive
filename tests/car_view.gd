@@ -1,6 +1,6 @@
 extends Node3D
 ## Dev viewer: one frozen car on a plane; saves logs/car_<name>.png and quits.
-## Args: --car=<id from data/cars.json> --yaw=deg --pitch=deg --dist=m --pose=0..3 (aero state) --night --name=x
+## Args: --car=<id from data/cars.json> --yaw=deg --pitch=deg --dist=m --pose=0..3 (aero state) --night [--coast] --name=x
 
 func _ready() -> void:
 	add_child((load("res://world/day_night.gd") as GDScript).new())
@@ -35,7 +35,10 @@ func _ready() -> void:
 		(get_child(0) as DayNight).sun.light_energy = 0.05
 		(get_child(0) as DayNight).env.background_energy_multiplier = 0.05
 		(get_child(0) as DayNight).env.ambient_light_energy = 0.08
-		car.in_brake = 1.0
+		if not Settings.has_arg("--coast"):  # brake lamps: frozen, throttle held so the standstill brake does not swap to reverse
+			car.freeze = true
+			car.in_brake = 1.0
+			car.in_throttle = 1.0
 	var cam := Camera3D.new()
 	add_child(cam)
 	var b: Basis = Basis(Vector3.UP, deg_to_rad(float(Settings.arg_value("--yaw", "150")))) * Basis(Vector3.RIGHT, -deg_to_rad(float(Settings.arg_value("--pitch", "14"))))

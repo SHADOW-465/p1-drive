@@ -1,15 +1,12 @@
 class_name CarDrift
 extends Node3D
-## Drift visual and audio FX (T17c): rear tyre smoke particles, skid mark ribbons,
-## and slip-driven tyre squeal audio. Keeps draw calls minimal (1 ribbon mesh + 2 emitters).
+## Drift visual and audio FX (T17c): skid mark ribbons and slip-driven tyre squeal audio.
+## Keeps draw calls minimal (1 ribbon mesh). No tyre smoke.
 
 const MAX_SKID_SEGS: int = 140
 const SKID_WIDTH: float = 0.28
 const SKID_MIN_STEP: float = 0.45
 
-static var _puff_tex: ImageTexture
-
-var _emitters: Array[CPUParticles3D] = []
 var _wheels: Array[VehicleWheel3D] = []
 var _skids: Array[Array] = [[], []]  # per rear wheel: Array of [p_left, p_right, alpha]
 var _last_pos: Array[Vector3] = [Vector3.INF, Vector3.INF]
@@ -21,45 +18,11 @@ var _audible: bool = DisplayServer.get_name() != "headless"
 
 
 func _ready() -> void:
-	if _puff_tex == null:
-		_puff_tex = _make_puff_tex()
 	for w_name: String in ["WheelRL", "WheelRR"]:
 		var w := car.get_node_or_null(w_name) as VehicleWheel3D
 		if w == null:
 			continue
 		_wheels.append(w)
-		var cp := CPUParticles3D.new()
-		cp.name = w_name + "_Smoke"
-		cp.position = w.position + Vector3(0.0, -w.wheel_radius + 0.05, 0.0)
-		cp.amount = 24
-		cp.lifetime = 0.75
-		cp.explosiveness = 0.0
-		cp.randomness = 0.35
-		cp.local_coords = false
-		cp.emitting = false
-		cp.direction = Vector3(0.0, 0.6, 0.5)
-		cp.spread = 32.0
-		cp.initial_velocity_min = 0.8
-		cp.initial_velocity_max = 2.4
-		cp.gravity = Vector3(0.0, 1.4, 0.0)
-		cp.scale_amount_min = 0.45
-		cp.scale_amount_max = 1.35
-		var grad := Gradient.new()
-		grad.colors = PackedColorArray([Color(0.86, 0.87, 0.89, 0.38), Color(0.82, 0.83, 0.85, 0.0)])
-		cp.color_ramp = grad
-		var qm := QuadMesh.new()
-		qm.size = Vector2(0.85, 0.85)
-		var sm := StandardMaterial3D.new()
-		sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		sm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-		sm.vertex_color_use_as_albedo = true
-		sm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		sm.albedo_texture = _puff_tex
-		qm.material = sm
-		cp.mesh = qm
-		add_child(cp)
-		_emitters.append(cp)
 
 	_skid_mi = MeshInstance3D.new()
 	_skid_mi.top_level = true
@@ -85,32 +48,8 @@ func _ready() -> void:
 		_squeal.play()
 
 
-static func _make_puff_tex() -> ImageTexture:
-	var sz: int = 32
-	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
-	var half: float = (sz - 1) * 0.5
-	for y: int in sz:
-		for x: int in sz:
-			var dx: float = (x - half) / half
-			var dy: float = (y - half) / half
-			var d: float = sqrt(dx * dx + dy * dy)
-			var a: float = clampf(1.0 - smoothstep(0.15, 1.0, d), 0.0, 1.0)
-			img.set_pixel(x, y, Color(1.0, 1.0, 1.0, a * a))
-	return ImageTexture.create_from_image(img)
-
-
 func _process(_dt: float) -> void:
 	var slip: float = car.skid_intensity
-	var smoke_on: bool = slip > 0.22 and car.speed_kmh > 14.0
-	var max_amt: int = 14 if Settings.preset == "low" else 24
-	for i: int in _emitters.size():
-		var cp: CPUParticles3D = _emitters[i]
-		var w: VehicleWheel3D = _wheels[i]
-		var on: bool = smoke_on and w.is_in_contact()
-		if cp.amount != max_amt:
-			cp.amount = max_amt
-		cp.emitting = on
-
 	if _audible:
 		var target_vol: float = clampf((slip - 0.12) / 0.88, 0.0, 1.0) * 0.38 if car.speed_kmh > 10.0 else 0.0
 		_squeal.volume_linear = lerpf(_squeal.volume_linear, target_vol, 0.25)

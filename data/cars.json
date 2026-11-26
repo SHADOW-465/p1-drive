@@ -163,7 +163,8 @@
 				"LIGHT_1"
 			],
 			"tail_match": [
-				"LIGHT_BRAKE"
+				"LIGHT_BRAKE_0",
+				"LIGHT_BRAKE_1"
 			],
 			"paint_match": [
 				"Carpaint"
@@ -473,6 +474,9 @@
 			"tail_match": [
 				"m_TailLight"
 			],
+			"brake_match": [
+				"m_Spoiler6"
+			],
 			"paint_match": [
 				"M_CarPaint_Max"
 			],
@@ -662,6 +666,7 @@
 				0.6,
 				-2.35
 			],
+			"tail_overlay": [[0.76, 0.83, 2.0], [0.48, 0.065, 0.07], 47.5],
 			"tail_lamp": [
 				0.78,
 				0.7,
@@ -821,7 +826,13 @@
 			],
 			"head_match": [],
 			"tail_match": [
-				"lights_"
+				"lights_position_back"
+			],
+			"brake_match": [
+				"lights_brakes"
+			],
+			"reverse_match": [
+				"lights_reverse"
 			],
 			"paint_match": [
 				"carP"

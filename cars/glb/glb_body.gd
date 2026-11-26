@@ -16,6 +16,8 @@ var _mat_cache := {}
 var _scale: float = 1.0  ## model units -> metres
 var _head: StandardMaterial3D
 var _tail: StandardMaterial3D
+var _rev: StandardMaterial3D
+var _stop: StandardMaterial3D  ## brake-only lamps (third brake light, separate stop lens): dark until braking
 
 
 ## _enter_tree, not _ready: VehicleWheel3D captures its connection point when it enters the tree (runs after us, we are first child).
@@ -301,10 +303,27 @@ func _setup_lights() -> void:
 	var lights := _car.get_node("Lights") as CarLights
 	lights.head_mat = head
 	lights.tail_mat = tail
-	lights.rev_mat = _glow(Color(1.0, 1.0, 1.0), 0.0)
+	_rev = _glow(Color(1.0, 1.0, 1.0), 0.0)
+	lights.rev_mat = _rev
+	_stop = _glow(Color(1.0, 0.04, 0.02), 0.0)
+	lights.stop_mat = _stop
 	lights.spot_pos = _v3(def["head_lamp"])
-	lights.trail_anchor = _v3(def["tail_lamp"])
-	lights.tail_pos = Vector3(0.0, _v3(def["tail_lamp"]).y, _v3(def["tail_lamp"]).z + 0.1)
+	lights.tail_lamp = _v3(def["tail_lamp"])
+	if def.has("tail_overlay"):  # lamps baked into one shared light mesh: additive glow ovals over the rear lenses, dark until lit
+		_tail.albedo_color = Color.BLACK
+		_tail.metallic_specular = 0.0
+		_tail.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		var ov: Array = def["tail_overlay"]  # [right lens centre, size, yaw deg] in car space; mirrored for the left
+		for side: float in [1.0, -1.0]:
+			var mi := MeshInstance3D.new()
+			mi.mesh = SphereMesh.new()
+			mi.material_override = _tail
+			mi.position = _v3(ov[0]) * Vector3(side, 1.0, 1.0)
+			mi.scale = _v3(ov[1])
+			mi.rotation_degrees.y = float(ov[2]) * side
+			mi.layers = 2
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			lights.add_child(mi)
 
 
 func _materials(model: Node) -> void:
@@ -316,6 +335,8 @@ func _materials(model: Node) -> void:
 		m.layers = 2  # car renders into main camera, excluded from its own ReflectionProbe cubemap
 		var is_head: bool = _group_matches(m, def["head_match"])
 		var is_tail: bool = _group_matches(m, def["tail_match"])
+		var is_rev: bool = _group_matches(m, def.get("reverse_match", []))
+		var is_stop: bool = _group_matches(m, def.get("brake_match", []))
 		var hidden_inside: bool = def.has("no_shadow_mats")  # interior parts sit inside the shell; casting sun shadows only costs draw calls
 		for i: int in m.mesh.get_surface_count():
 			var src := m.mesh.surface_get_material(i) as BaseMaterial3D
@@ -325,8 +346,8 @@ func _materials(model: Node) -> void:
 			var nm: String = src.resource_name
 			if not _name_in(nm, def.get("no_shadow_mats", [])):
 				hidden_inside = false
-			if (is_head or is_tail) and _name_in(nm, def.get("light_mats", ["Light_Max", "LightGlass_Red"])):
-				m.set_surface_override_material(i, head if is_head else tail)
+			if (is_head or is_tail or is_rev or is_stop) and _name_in(nm, def.get("light_mats", ["Light_Max", "LightGlass_Red"])):
+				m.set_surface_override_material(i, head if is_head else (tail if is_tail else (_rev if is_rev else _stop)))
 			elif _name_in(nm, def.get("glass_mats", ["Glass_Window"])) and not nm.contains("Surround"):
 				if not cache.has(nm):
 					cache[nm] = _make_glass()

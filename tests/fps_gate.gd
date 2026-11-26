@@ -1,6 +1,6 @@
 extends Node
 ## Gate (fps, M1; windowed, not in run_gates.bat): autopilot drive from a fixed spawn through one region.
-## Args: -- --spawn=x,z --autodrive --region=<name> [--preset=low|medium] [--warmup=s --seconds=s --cockpit --png=path --png_at=s]. Reports avg / 1% low FPS, draw calls
+## Args: -- --spawn=x,z --autodrive --region=<name> [--preset=low|medium] [--warmup=s --seconds=s --cockpit --png=path --png_at=s --brake_at=s]. Reports avg / 1% low FPS, draw calls
 ## and triangles against the Medium budget (PLAN 6.3). Warns only; M2/M3 fix the perf, then this will fail.
 
 const MAX_DRAWS: Dictionary = {"low": 110, "medium": 165}
@@ -44,6 +44,7 @@ func _ready() -> void:
 func _process(dt: float) -> void:
 	if DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)  # Settings.apply_all re-enables the user's vsync; FPS is measured uncapped
+	car = main.car  # --car / the real-P1 swap replace the scene's P1 node, so follow the live car
 	if car.freeze:
 		return
 	t += dt
@@ -51,6 +52,13 @@ func _process(dt: float) -> void:
 		_cockpit_on = true
 		main.rig.set_mode(CameraRig.Mode.COCKPIT)
 		main.car.set_cockpit_active(true)
+	if t >= float(Settings.arg_value("--brake_at", "1e9")):  # hold full brake (autodrive off) to check the brake lamps
+		main.set("_autodrive", null)
+		car.player_controlled = false
+		car.in_throttle = 0.0
+		car.in_brake = 1.0 if car.speed_kmh > 2.0 else 0.0  # released at a stop: a held brake at standstill swaps to reverse
+		if int(t * 4.0) != int((t - dt) * 4.0):
+			print("BRAKE t=%.2f speed %.1f km/h brake_now %.2f" % [t, car.speed_kmh, car.brake_now])
 	if shot != "" and not _shot_done and t >= float(Settings.arg_value("--png_at", str(WARMUP + SECONDS * 0.5))):
 		_shot_done = true
 		get_viewport().get_texture().get_image().save_png(shot)
