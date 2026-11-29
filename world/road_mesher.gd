@@ -727,6 +727,7 @@ static func mesh(d: Dictionary, tx: int, tz: int, lod: int) -> void:
 			while i <= end and _in_tile(pts[i], tx, tz):
 				i += 1
 			_strip(e, s, i, origin, verts, norms, uvs, cols, idx)
+	var pad_i0: int = idx.size()
 	if lod == TileGen.FULL:
 		for node: int in RoadGraph.nodes.size():
 			if _in_tile(RoadGraph.nodes[node], tx, tz) and RoadGraph.node_edges[node].size() >= 2:
@@ -750,6 +751,9 @@ static func mesh(d: Dictionary, tx: int, tz: int, lod: int) -> void:
 				faces.append(verts[i0])
 				faces.append(verts[i1])
 				faces.append(verts[i2])
+	if lod == TileGen.FULL and OsmWorld.enabled and idx.size() > pad_i0:
+		_pad_faces(pad_i0, verts, cols, idx, faces)
+		splits.append(faces.size())
 	if not faces.is_empty():
 		d["road_faces"] = faces
 		if OsmWorld.enabled:
@@ -757,6 +761,80 @@ static func mesh(d: Dictionary, tx: int, tz: int, lod: int) -> void:
 	if verts.is_empty():
 		return
 	d["road"] = {"verts": verts, "norms": norms, "uvs": uvs, "cols": cols, "idx": idx}
+
+
+## OSM: the drawn junction asphalt (pads, roundabout rings, merge aprons) as collider. Only the per-edge slabs collided,
+## so pad corners and roundabout rings were holes down to the terrain bench (or the valley under a bridge). Each vertex is
+## seated PAD_UNDER under the slab it covers (drawn height where no slab is), so the patch fills the holes and never
+## stands as a lip above, or a ledge below, a driven lane.
+## Triangles are split to <= PAD_SEG first so a long fan sliver cannot bulge above a slab between its vertices.
+## ponytail: slab lookup is this tile's faces only; a pad hanging over a tile border is not lowered on the far side.
+const PAD_UNDER: float = 0.03
+const PAD_SEG: float = 4.0
+
+
+static func _pad_faces(i0: int, verts: PackedVector3Array, cols: PackedColorArray, idx: PackedInt32Array, faces: PackedVector3Array) -> void:
+	var grid: Dictionary[Vector2i, PackedInt32Array] = {}
+	for k: int in range(0, faces.size(), 3):
+		var a: Vector3 = faces[k]
+		var b: Vector3 = faces[k + 1]
+		var c: Vector3 = faces[k + 2]
+		for gz: int in range(floori(minf(a.z, minf(b.z, c.z)) / 4.0), floori(maxf(a.z, maxf(b.z, c.z)) / 4.0) + 1):
+			for gx: int in range(floori(minf(a.x, minf(b.x, c.x)) / 4.0), floori(maxf(a.x, maxf(b.x, c.x)) / 4.0) + 1):
+				var key := Vector2i(gx, gz)
+				if not grid.has(key):
+					grid[key] = PackedInt32Array()
+				grid[key].append(k)
+	var slab := faces.duplicate()
+	var tri := PackedVector3Array()
+	for k: int in range(i0, idx.size(), 3):
+		if cols[idx[k]].b > 0.1 or cols[idx[k + 1]].b > 0.1 or cols[idx[k + 2]].b > 0.1:
+			continue  # asphalt only: kerbs, shoulders and verges keep no collider, as on the road strips
+		tri.resize(0)
+		tri.append_array([verts[idx[k]], verts[idx[k + 1]], verts[idx[k + 2]]])
+		var q: int = 0
+		while q < tri.size():
+			var a: Vector3 = tri[q]
+			var b: Vector3 = tri[q + 1]
+			var c: Vector3 = tri[q + 2]
+			var lab: float = a.distance_squared_to(b)
+			var lbc: float = b.distance_squared_to(c)
+			var lca: float = c.distance_squared_to(a)
+			var lm: float = maxf(lab, maxf(lbc, lca))
+			if lm > PAD_SEG * PAD_SEG and tri.size() < 3000:
+				if lm == lab:
+					var m: Vector3 = (a + b) * 0.5
+					tri.append_array([a, m, c, m, b, c])
+				elif lm == lbc:
+					var m: Vector3 = (b + c) * 0.5
+					tri.append_array([a, b, m, a, m, c])
+				else:
+					var m: Vector3 = (c + a) * 0.5
+					tri.append_array([a, b, m, m, b, c])
+			elif (b - a).cross(c - a).length_squared() > 1e-6:
+				for v: Vector3 in [a, b, c]:
+					faces.append(Vector3(v.x, _slab_top(slab, grid, v) - PAD_UNDER, v.z))
+			q += 3
+
+
+## Highest slab surface at v.xz in [v.y - 3, v.y + 0.6] (a deck overhead or a road underneath is another level), else v.y.
+static func _slab_top(slab: PackedVector3Array, grid: Dictionary[Vector2i, PackedInt32Array], v: Vector3) -> float:
+	var top: float = -1e9
+	for k: int in grid.get(Vector2i(floori(v.x / 4.0), floori(v.z / 4.0)), PackedInt32Array()):
+		var a: Vector3 = slab[k]
+		var b: Vector3 = slab[k + 1]
+		var c: Vector3 = slab[k + 2]
+		var den: float = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z)
+		if absf(den) < 1e-9:
+			continue
+		var w0: float = ((b.z - c.z) * (v.x - c.x) + (c.x - b.x) * (v.z - c.z)) / den
+		var w1: float = ((c.z - a.z) * (v.x - c.x) + (a.x - c.x) * (v.z - c.z)) / den
+		var w2: float = 1.0 - w0 - w1
+		if w0 >= -1e-4 and w1 >= -1e-4 and w2 >= -1e-4:
+			var y: float = w0 * a.y + w1 * b.y + w2 * c.y
+			if y > v.y - 3.0 and y < v.y + 0.6:
+				top = maxf(top, y)
+	return top if top > -1e8 else v.y
 
 
 static func _in_tile(p: Vector3, tx: int, tz: int) -> bool:
