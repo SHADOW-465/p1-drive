@@ -45,11 +45,15 @@ func _ready() -> void:
 		tot["hole_nodes"] += 1 if r["hole"] > 0 else 0
 		tot["step_nodes"] += 1 if r["step"] > 0.10 else 0
 		tot["rail_nodes"] += 1 if r["rail"] > 0 else 0
+		tot["rails"] = tot.get("rails", 0) + r["rail"]
+		tot["med_nodes"] = tot.get("med_nodes", 0) + (1 if r["med"] > 0 else 0)
 	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["score"] > b["score"])
 	print("JPROBE map=%s worst 20 (hole=paved samples with no collider and terrain >0.5 m below, 0.25 m2 each)" % OsmWorld.DIR)
 	for i: int in mini(20, rows.size()):
 		var r: Dictionary = rows[i]
-		print("  node %d %s deg %d bridge %s  hole %d (off %d) (max drop %.1f m at %.0f,%.0f) catch %d  step %.2f m  vis-col %.2f m  rail %d  at (%.0f, %.0f, %.0f)" % [r["n"], r["kinds"], r["deg"], r["bridge"], r["hole"], r["off"], r["drop"], r["hole_at"].x, r["hole_at"].z, r["catch"], r["step"], r["vis"], r["rail"], r["p"].x, r["p"].y, r["p"].z])
+		print("  node %d %s deg %d bridge %s  hole %d (off %d) (max drop %.1f m at %.0f,%.0f) catch %d  step %.2f m  vis-col %.2f m  rail %d (median %d) %s  at (%.0f, %.0f, %.0f)" % [r["n"], r["kinds"], r["deg"], r["bridge"], r["hole"], r["off"], r["drop"], r["hole_at"].x, r["hole_at"].z, r["catch"], r["step"], r["vis"], r["rail"], r["med"], r["rail_at"].map(func(q: Vector3) -> String: return "(%.1f,%.1f,%.1f)" % [q.x, q.y, q.z]), r["p"].x, r["p"].y, r["p"].z])
+	print("JPROBE rail nodes: %s" % [rows.filter(func(r: Dictionary) -> bool: return r["rail"] > 0).map(func(r: Dictionary) -> String: return "%d:%d%s" % [r["n"], r["rail"], r["rail_at"]])])
+	print("JPROBE step>0.25 nodes: %s" % [rows.filter(func(r: Dictionary) -> bool: return r["step"] > 0.25).map(func(r: Dictionary) -> String: return "%d:%.2f" % [r["n"], r["step"]])])
 	var steps: Array = rows.map(func(r: Dictionary) -> float: return r["step"])
 	steps.sort()
 	print("JPROBE totals %s  step p50 %.2f p95 %.2f max %.2f  (%d s)" % [tot, steps[steps.size() / 2] if steps.size() > 0 else 0.0, steps[int(steps.size() * 0.95)] if steps.size() > 0 else 0.0, steps.back() if steps.size() > 0 else 0.0, (Time.get_ticks_msec() - t0) / 1000])
@@ -122,6 +126,8 @@ func _probe(n: int, bridge: bool) -> Dictionary:
 					step = maxf(step, hi - lo)
 					vis = maxf(vis, best)
 	var rail: int = 0
+	var med: int = 0  # the undivided highway's own centre barrier (it stands on that road by design)
+	var rail_at: Array = []
 	for d: Dictionary in td:
 		var pr: PackedVector3Array = d["pr"]
 		for q: int in pr.size():
@@ -133,10 +139,35 @@ func _probe(n: int, bridge: bool) -> Dictionary:
 				_heights_at(d2["pv"], d2["pvg"], p.x, p.z, pav)
 			for yv: float in pav:
 				if p.y - yv > 0.05 and p.y - yv < 1.0:
-					rail += 1
+					if _on_median(p, yv):
+						med += 1
+					else:
+						rail += 1
+						if rail_at.size() < 3:
+							rail_at.append(p)
 					break
 	var score: float = hole * 10.0 + step * 100.0 + rail * 2.0
-	return {"n": n, "deg": ids.size(), "bridge": bridge, "kinds": "/".join(kinds), "hole": hole, "off": off, "hole_at": hole_at, "catch": catch_n, "drop": drop, "step": step, "vis": vis, "rail": rail, "p": c, "score": score}
+	return {"n": n, "deg": ids.size(), "bridge": bridge, "kinds": "/".join(kinds), "hole": hole, "off": off, "hole_at": hole_at, "catch": catch_n, "drop": drop, "step": step, "vis": vis, "rail": rail, "med": med, "rail_at": rail_at, "p": c, "score": score}
+
+
+## Within MEDIAN_HW + 0.3 m of an undivided highway's centreline at that height.
+func _on_median(p: Vector3, yv: float) -> bool:
+	var codes: Variant = RoadMesher._corridor_grid.get(Vector2i(floori(p.x / RoadMesher.CORRIDOR_CELL), floori(p.z / RoadMesher.CORRIDOR_CELL)))
+	if codes == null:
+		return false
+	for code: int in codes as PackedInt32Array:
+		var e: int = code >> 16
+		var i: int = code & 0xFFFF
+		var pts: PackedVector3Array = RoadGraph.e_pts[e]
+		if RoadMesher._median[e] != 1 or i + 1 >= pts.size():
+			continue
+		var a: Vector3 = pts[i]
+		var b: Vector3 = pts[i + 1]
+		var ab := Vector2(b.x - a.x, b.z - a.z)
+		var t: float = clampf(Vector2(p.x - a.x, p.z - a.z).dot(ab) / maxf(ab.length_squared(), 1e-6), 0.0, 1.0)
+		if (Vector2(a.x, a.z) + ab * t).distance_to(Vector2(p.x, p.z)) < RoadMesher.MEDIAN_HW + 0.3 and absf(lerpf(a.y, b.y, t) - yv) < 1.0:
+			return true
+	return false
 
 
 func _tile(t: Vector2i) -> Dictionary:
