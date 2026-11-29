@@ -18,6 +18,7 @@ extends VehicleBody3D
 @export var steer_deg: Vector3 = Vector3(32.0, 14.0, 6.0)  ## max angle at 0 / 100 / 300 km/h
 @export var hood_cam: Vector3 = Vector3(0.0, 0.95, -0.55)
 @export var cockpit_cam: Vector3 = Vector3(-0.34, 0.86, 0.02)
+@export var cockpit_tilt: float = -6.0  ## driver eye pitch (deg, down < 0): looks over the cowl at the road, not level into it
 @export_group("Drift")
 @export var rear_grip_normal: float = 1.6
 @export var rear_grip_drift: float = 1.08

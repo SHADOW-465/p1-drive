@@ -51,8 +51,8 @@ func _ready() -> void:
 		if Settings.arg_value("--pos", "") != "":
 			var pp: PackedStringArray = Settings.arg_value("--pos", "").split(",")
 			cam.position = Vector3(float(pp[0]), float(pp[1]), float(pp[2]))
-		cam.rotation = Vector3(deg_to_rad(float(Settings.arg_value("--tilt", "-4"))), deg_to_rad(float(Settings.arg_value("--look", "0"))), 0.0)
-		cam.fov = 75.0
+		cam.rotation = Vector3(deg_to_rad(float(Settings.arg_value("--tilt", str(car.cockpit_tilt)))), deg_to_rad(float(Settings.arg_value("--look", "0"))), 0.0)
+		cam.fov = 74.0  # camera_rig cockpit fov at standstill
 		cam.near = 0.035
 		car.in_steer = float(Settings.arg_value("--steer", "0"))
 	await get_tree().create_timer(0.6).timeout

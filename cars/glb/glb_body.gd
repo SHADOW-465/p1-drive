@@ -469,6 +469,7 @@ func _tune() -> void:
 	_car.gear_tops = tops
 	_car.hood_cam = _v3(def["hood_cam"])
 	_car.cockpit_cam = _v3(def["cockpit_cam"])
+	_car.cockpit_tilt = float(def.get("cockpit_tilt", _car.cockpit_tilt))
 	if str(def.get("drivetrain", "RWD")) == "AWD":
 		_car.get_node("WheelFL").use_as_traction = true
 		_car.get_node("WheelFR").use_as_traction = true

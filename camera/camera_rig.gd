@@ -172,7 +172,7 @@ func _process(dt: float) -> void:
 	car.set_cockpit_active(bc > 0.04)
 
 	var cp_local_pos: Vector3 = car.cockpit_cam + Vector3(_lat_lean, absf(_lat_lean) * -0.15, clampf(_accel_lag * 0.14, -0.03, 0.035))
-	var cp_pitch: float = clampf(-_accel_lag * 0.06 - _orbit_pitch * 0.35, -0.45, 0.35)
+	var cp_pitch: float = clampf(deg_to_rad(car.cockpit_tilt) - _accel_lag * 0.06 - _orbit_pitch * 0.35, -0.6, 0.35)
 	var cp_roll: float = clampf(_lat_lean * 0.55, -0.032, 0.032)
 	var cp_basis: Basis = Basis(Vector3.UP, _look_yaw) * Basis(Vector3.RIGHT, cp_pitch) * Basis(Vector3.BACK, cp_roll)
 	var cp_xf: Transform3D = xf * Transform3D(cp_basis, cp_local_pos)

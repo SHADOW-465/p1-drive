@@ -176,8 +176,8 @@
 			],
 			"cockpit_cam": [
 				-0.33,
-				0.97,
-				0.1
+				1.0,
+				0.08
 			],
 			"head_lamp": [
 				0.7,
@@ -197,7 +197,7 @@
 				"wheel_tilt": 22.0,
 				"cluster_pos": [
 					-0.33,
-					0.98,
+					0.97,
 					-0.8
 				],
 				"cluster_size": [
@@ -432,7 +432,8 @@
 				"INT_Decals_FLAT": {
 					"skip": true
 				}
-			}
+			},
+			"cockpit_tilt": -6.0
 		},
 		{
 			"id": "mclaren_600lt",
@@ -487,8 +488,8 @@
 			],
 			"cockpit_cam": [
 				-0.32,
-				1.02,
-				0.1
+				0.95,
+				0.12
 			],
 			"head_lamp": [
 				0.68,
@@ -610,7 +611,8 @@
 						"every": 3
 					}
 				]
-			}
+			},
+			"cockpit_tilt": -6.0
 		},
 		{
 			"id": "koenigsegg_gemera",
@@ -659,7 +661,7 @@
 			"cockpit_cam": [
 				-0.36,
 				1.0,
-				-0.2
+				-0.05
 			],
 			"head_lamp": [
 				0.72,
@@ -679,15 +681,15 @@
 				],
 				"wheel_tilt": 22.0,
 				"cluster_pos": [
-					-0.33,
-					0.74,
-					-0.72
+					-0.375,
+					0.89,
+					-0.57
 				],
 				"cluster_size": [
-					0.26,
-					0.062
+					0.12,
+					0.07
 				],
-				"cluster_tilt": -6.0,
+				"cluster_tilt": -12.0,
 				"cabin_light": [
 					-0.15,
 					1.0,
@@ -697,18 +699,18 @@
 					{
 						"name": "rear",
 						"pos": [
-							0.0,
-							1.01,
-							-0.545
+							0.02,
+							1.1,
+							-0.63
 						],
 						"normal": [
-							-0.42,
-							0.0,
-							0.9
+							-0.5,
+							-0.1,
+							0.86
 						],
 						"size": [
-							0.2,
-							0.056
+							0.22,
+							0.05
 						],
 						"cam": [
 							0.0,
@@ -781,6 +783,11 @@
 						],
 						"every": 3
 					}
+				],
+				"cluster_accent": [
+					0.85,
+					0.9,
+					1.0
 				]
 			},
 			"paint_color": [
@@ -790,7 +797,8 @@
 			],
 			"glass_mats": [
 				"Window_Material"
-			]
+			],
+			"cockpit_tilt": -6.0
 		},
 		{
 			"id": "bentley_exp10_speed6",
@@ -844,8 +852,8 @@
 			],
 			"cockpit_cam": [
 				-0.36,
-				1.05,
-				-0.1
+				0.95,
+				-0.05
 			],
 			"head_lamp": [
 				0.7,
@@ -972,6 +980,12 @@
 					-0.2,
 					0.75,
 					-0.3
+				],
+				"cluster_style": "analog",
+				"cluster_accent": [
+					0.95,
+					0.75,
+					0.4
 				]
 			},
 			"light_mats": [

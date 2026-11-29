@@ -23,6 +23,7 @@ var _gear_cache: String = ""
 var _rpm_cache: int = -1
 var _aero_cache: String = ""
 var _active: bool = false
+var _accent: Color = ACCENT
 
 
 static func _v3(a: Array) -> Vector3:
@@ -33,6 +34,9 @@ func _ready() -> void:
 	_car = get_parent() as Car
 	_cfg = CarRegistry.get_def(str(_car.get_meta("car_id", "p1"))).get("cockpit", {})
 	model_interior = bool(_cfg.get("model_interior", false))
+	if _cfg.has("cluster_accent"):
+		var ac: Array = _cfg["cluster_accent"]
+		_accent = Color(float(ac[0]), float(ac[1]), float(ac[2]))
 	_glb = _car.get_node_or_null("Body") as GlbBody
 	_overlay = Node3D.new()
 	_overlay.name = "Overlay"
@@ -96,7 +100,7 @@ func _process(_dt: float) -> void:
 			_gear_cache = g_lbl
 			_rpm_cache = rpm_q
 			_aero_cache = aero_s
-			_cluster_draw.update_state(spd, g_lbl, _car.drivetrain.rpm / Drivetrain.REDLINE, aero_s, ACCENT)
+			_cluster_draw.update_state(spd, g_lbl, _car.drivetrain.rpm / Drivetrain.REDLINE, aero_s, _accent)
 
 
 func _make_mount(pos: Vector3, tilt_deg: float) -> void:
@@ -199,12 +203,16 @@ func _build_cluster() -> void:
 	var cp: Vector3 = _v3(_cfg.get("cluster_pos", [-0.34, 0.836, -0.578]))
 	var csz: Array = _cfg.get("cluster_size", [0.20, 0.085])
 	_sv = SubViewport.new()
-	_sv.size = Vector2i(280, 118)
+	# texture aspect = quad aspect, so digits are not stretched; layout needs at least 280x118
+	var asp: float = float(csz[0]) / float(csz[1])
+	_sv.size = Vector2i(maxi(280, int(118.0 * asp)), maxi(118, int(280.0 / asp)))
 	_sv.transparent_bg = false
 	_sv.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_sv)
 	_cluster_draw = _ClusterDisplay.new()
 	_cluster_draw.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_cluster_draw.analog = str(_cfg.get("cluster_style", "")) == "analog"
+	_cluster_draw.accent = _accent
 	_sv.add_child(_cluster_draw)
 	var quad := QuadMesh.new()
 	quad.size = Vector2(float(csz[0]), float(csz[1]))
@@ -289,6 +297,7 @@ class _ClusterDisplay extends Control:
 	var rpm_frac: float = 0.1
 	var aero_str: String = "LOW"
 	var accent: Color = Color(1.0, 0.38, 0.04)
+	var analog: bool = false  # two round dials (classic GT) instead of the digital supercar layout
 
 	func update_state(spd: int, gear: String, rpm_f: float, aero: String, ac: Color) -> void:
 		speed_val = spd
@@ -301,6 +310,9 @@ class _ClusterDisplay extends Control:
 	func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.035, 0.045, 0.065, 1.0), true)
 		draw_rect(Rect2(Vector2(2, 2), size - Vector2(4, 4)), Color(0.18, 0.22, 0.28, 0.9), false, 2.0)
+		if analog:
+			_draw_analog()
+			return
 
 		# 14-segment McLaren F1-style shift LED bar across the top
 		var n_seg: int = 14
@@ -328,3 +340,27 @@ class _ClusterDisplay extends Control:
 		var sp_txt: String = "%3d" % speed_val
 		draw_string(font, Vector2(size.x - 98.0, 72.0), sp_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 38, Color(0.95, 0.97, 1.0))
 		draw_string(font, Vector2(size.x - 66.0, 100.0), "km/h", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.62, 0.68, 0.76))
+
+	## Rev counter left, speedo right (0-320 km/h), gear between: needles sweep 270 deg like a classic GT binnacle.
+	func _draw_analog() -> void:
+		var r: float = size.y * 0.44
+		var cy: float = size.y * 0.5
+		var dials: Array = [[Vector2(size.x * 0.25, cy), rpm_frac, 9, Color(1.0, 0.2, 0.15)], [Vector2(size.x * 0.75, cy), clampf(speed_val / 320.0, 0.0, 1.0), 8, accent]]
+		for dl: Array in dials:
+			var c: Vector2 = dl[0]
+			draw_circle(c, r, Color(0.02, 0.02, 0.025))
+			draw_arc(c, r, 0.0, TAU, 48, accent, 2.0)
+			var n: int = dl[2]
+			for k: int in n + 1:
+				var a: float = deg_to_rad(135.0 + 270.0 * k / n)
+				var d := Vector2(cos(a), sin(a))
+				draw_line(c + d * r * 0.78, c + d * r * 0.92, Color(0.92, 0.92, 0.88), 2.0)
+			var na: float = deg_to_rad(135.0 + 270.0 * float(dl[1]))
+			draw_line(c, c + Vector2(cos(na), sin(na)) * r * 0.85, dl[3], 3.0)
+			draw_circle(c, 4.0, Color(0.6, 0.6, 0.6))
+		var font: Font = ThemeDB.fallback_font
+		if font == null:
+			return
+		draw_string(font, Vector2(size.x * 0.25 - 18.0, cy + r * 0.62), "x1000", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.7, 0.7, 0.66))
+		draw_string(font, Vector2(size.x * 0.75 - 24.0, cy + r * 0.66), "%d km/h" % speed_val, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.95, 0.95, 0.9))
+		draw_string(font, Vector2(size.x * 0.5 - 11.0, cy + 14.0), gear_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 34, accent)
