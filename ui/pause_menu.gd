@@ -21,6 +21,10 @@ var _status_lbl: Label
 var _resume_btn: Button
 var _preset_opt: OptionButton
 var _ctrls: Dictionary = {}
+var _respawn_btn: Button
+var _bind_btns: Dictionary = {}  # action -> [primary Button, secondary Button]
+var _capture: Array = []  # [action, slot] while waiting for a key
+var _keys_info: Label
 
 
 func _ready() -> void:
@@ -28,6 +32,32 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	visible = false
 	_build_ui()
+
+
+## Key capture for rebinding runs before GUI focus navigation and the pause/ui_cancel handling below.
+func _input(event: InputEvent) -> void:
+	if _capture.is_empty() or not visible:
+		return
+	if event is InputEventKey:
+		get_viewport().set_input_as_handled()
+		var ke := event as InputEventKey
+		if not ke.pressed or ke.echo:
+			return
+		var key: int = ke.physical_keycode if ke.physical_keycode != KEY_NONE else ke.keycode
+		var action: String = _capture[0]
+		var slot: int = _capture[1]
+		_capture = []
+		if key == KEY_ESCAPE:
+			_refresh_binds("Rebind cancelled")
+		elif key == KEY_BACKSPACE or key == KEY_DELETE:
+			_refresh_binds("Cleared (unsaved)" if Settings.clear_key(action, slot) else "Primary key can't be cleared")
+		else:
+			var msg: String = Settings.bind_key(action, slot, key)
+			_refresh_binds("%s: %s  %s(unsaved)" % [Settings.BIND_LABELS[action], Settings.key_hint(action), msg + "  " if msg != "" else ""])
+	elif (event is InputEventMouseButton or event is InputEventJoypadButton) and event.is_pressed():
+		get_viewport().set_input_as_handled()
+		_capture = []
+		_refresh_binds("Rebind cancelled")
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -134,6 +164,8 @@ func _sync_from_settings() -> void:
 			else:
 				(ctrl as OptionButton).selected = int(v)
 	_syncing = false
+	_capture = []
+	_refresh_binds()
 
 
 func _build_ui() -> void:
@@ -177,10 +209,11 @@ func _build_ui() -> void:
 	hdr.add_child(_status_lbl)
 	_resume_btn = _btn("Resume", close_menu)
 	hdr.add_child(_resume_btn)
-	hdr.add_child(_btn("Respawn (R)", func() -> void:
+	_respawn_btn = _btn("Respawn", func() -> void:
 		close_menu()
 		respawn_requested.emit()
-	))
+	)
+	hdr.add_child(_respawn_btn)
 	hdr.add_child(_btn("Quit", func() -> void: quit_requested.emit()))
 
 	# Tabbed content
@@ -257,7 +290,7 @@ func _build_display_tab() -> void:
 	_add_check(vb, "Fullscreen", "fullscreen")
 	_add_check(vb, "VSync", "vsync")
 	_add_slider(vb, "Camera FOV Offset", "fov_offset", -10.0, 15.0, 1.0, "%+.0f deg")
-	_add_check(vb, "Show FPS in HUD (F3)", "fps_visible")
+	_add_check(vb, "Show FPS in HUD", "fps_visible")
 	_add_check(vb, "Show Minimap in HUD", "minimap_visible")
 
 
@@ -272,11 +305,59 @@ func _build_controls_tab() -> void:
 	var vb: VBoxContainer = _tab_page("Controls")
 	_add_slider(vb, "Steering Sensitivity", "steer_sensitivity", 0.5, 1.5, 0.05, "%.2fx")
 	_add_slider(vb, "Drift Countersteer Assist", "countersteer_assist", 0.0, 1.0, 0.05, "%.2f")
-	var info := Label.new()
-	info.text = "Keys: WASD/Arrows Drive  •  Space Handbrake  •  G Drift Mode  •  Shift DRS  •  C Camera  •  Q/E Look L/R  •  M Map  •  T +1h  •  R Respawn  •  N/B/V Radio  •  F6 Autopilot"
-	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	info.add_theme_color_override("font_color", TEXT_DIM)
-	vb.add_child(info)
+	_keys_info = Label.new()
+	_keys_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_keys_info.add_theme_color_override("font_color", TEXT_DIM)
+	vb.add_child(_keys_info)
+	var hdr := _row(vb, "Key bindings", "Click a key, then press the new one. Esc cancels, Backspace / Delete clears the 2nd key. A key already in use is swapped.")
+	hdr.add_child(_btn("Reset all", _reset_binds.bind("")))
+	for action: String in Settings.BIND_LABELS:
+		var row := _row(vb, Settings.BIND_LABELS[action])
+		var pair: Array[Button] = []
+		for slot: int in 2:
+			var b: Button = _btn("", _start_capture.bind(action, slot))
+			b.custom_minimum_size.x = 150.0
+			row.add_child(b)
+			pair.append(b)
+		_bind_btns[action] = pair
+		row.add_child(_btn("Reset", _reset_binds.bind(action)))
+	var fixed := Label.new()
+	fixed.text = "Fixed keys: full-screen map  WASD / Arrows pan  •  Q / E zoom  •  + / - zoom step  •  Space / C center  •  F waypoint  •  M / Esc close.  Gamepad buttons use the defaults and are not rebindable."
+	fixed.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fixed.add_theme_color_override("font_color", TEXT_DIM)
+	vb.add_child(fixed)
+	_refresh_binds()
+
+
+func _start_capture(action: String, slot: int) -> void:
+	_capture = [action, slot]
+	_refresh_binds("Press a key for %s (Esc cancels)" % Settings.BIND_LABELS[action])
+
+
+func _reset_binds(action: String) -> void:
+	_capture = []
+	Settings.reset_keys(action)
+	_refresh_binds("%s reset to defaults (unsaved)" % Settings.BIND_LABELS.get(action, "All keys"))
+
+
+## Button captions, the key summary and the Respawn hint all come from the current bindings.
+func _refresh_binds(status: String = "") -> void:
+	var parts: PackedStringArray = []
+	for action: String in _bind_btns:
+		var ks: Array = Settings.key_binds[action]
+		for slot: int in 2:
+			var b: Button = _bind_btns[action][slot]
+			if _capture == [action, slot]:
+				b.text = "Press a key..."
+			else:
+				b.text = Settings.key_name(ks[slot]) if slot < ks.size() else "-"
+		parts.append("%s %s" % [Settings.key_hint(action), Settings.BIND_LABELS[action]])
+	if _keys_info != null:
+		_keys_info.text = "Keys: " + "  •  ".join(parts)
+	if _respawn_btn != null:
+		_respawn_btn.text = "Respawn (%s)" % Settings.key_hint("respawn")
+	if status != "" and _status_lbl != null:
+		_status_lbl.text = status
 
 
 const MAP_LABELS: PackedStringArray = ["Horizon Triland", "Lofoten, Norway"]
@@ -328,7 +409,7 @@ func _build_gameplay_tab() -> void:
 	mopt.item_selected.connect(func(idx: int) -> void: _set_setting("map_id", MAP_IDS[idx]))
 	mrow.add_child(mopt)
 	_ctrls["map_id"] = mopt
-	var arow := _row(vb, "Autopilot max speed", "Top speed for player autopilot (F6 toggles; steering/pedals take over).")
+	var arow := _row(vb, "Autopilot max speed", "Top speed for player autopilot (Autopilot key toggles; steering / pedals take over).")
 	var aopt := OptionButton.new()
 	for kmh: int in range(30, 201, 10):
 		aopt.add_item("%d km/h" % kmh)

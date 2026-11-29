@@ -16,6 +16,15 @@ const KEYS: Dictionary = {
 	"look_left": [KEY_Q], "look_right": [KEY_E],
 	"autopilot_toggle": [KEY_F6],
 }
+## Rebindable actions (keyboard only) in menu order. companion_toggle stays fixed: nothing handles it yet.
+const BIND_LABELS: Dictionary = {
+	"throttle": "Throttle", "brake": "Brake / Reverse", "steer_left": "Steer Left", "steer_right": "Steer Right",
+	"handbrake": "Handbrake", "drift_toggle": "Drift Mode", "drs": "DRS", "camera_toggle": "Camera",
+	"look_left": "Look Left", "look_right": "Look Right", "map_toggle": "Map", "respawn": "Respawn",
+	"autopilot_toggle": "Autopilot", "time_skip": "Time +1h", "radio_next": "Radio Next",
+	"radio_prev": "Radio Previous", "radio_toggle": "Radio Play / Pause", "fps_toggle": "FPS Counter",
+	"pause": "Pause Menu",
+}
 const PAD_BUTTONS: Dictionary = {
 	"handbrake": 0, "drs": 10, "camera_toggle": 3, "respawn": 4, "radio_next": 14,
 	"radio_prev": 13, "radio_toggle": 11, "time_skip": 12, "pause": 6, "drift_toggle": 2,
@@ -107,6 +116,9 @@ var music_dir: String = ""
 var map_id: String = "triland"  # OsmWorld reads this from CONFIG_PATH at start-up (applies on next start)
 var autopilot_max_kmh: float = 90.0
 
+var key_binds: Dictionary = {}  # BIND_LABELS action -> [primary, optional secondary] physical keycodes
+var config_path: String = CONFIG_PATH  # tests point this at a temp file
+
 var _high_handlers: Array[Callable] = []
 var _headless: bool = false
 
@@ -133,6 +145,7 @@ func _init() -> void:
 		ev.axis = PAD_AXES[action][0] as JoyAxis
 		ev.axis_value = PAD_AXES[action][1]
 		InputMap.action_add_event(action, ev)
+	reset_keys()
 
 
 func _ready() -> void:
@@ -188,18 +201,96 @@ func snapshot() -> Dictionary:
 		"sfx_vol": sfx_vol, "music_vol": music_vol, "steer_sensitivity": steer_sensitivity,
 		"countersteer_assist": countersteer_assist, "auto_headlights": auto_headlights,
 		"weather_mode": weather_mode, "companion_visible": companion_visible, "music_dir": music_dir, "car_id": car_id, "map_id": map_id,
-		"autopilot_max_kmh": autopilot_max_kmh,
+		"autopilot_max_kmh": autopilot_max_kmh, "key_binds": key_binds.duplicate(true),
 	}
 
 
 func restore(d: Dictionary) -> void:
 	for k: String in d:
-		set(k, d[k])
+		set(k, d[k].duplicate(true) if d[k] is Dictionary else d[k])
+	apply_key_binds()
+
+
+## Replaces the keyboard events of every rebindable action with key_binds (gamepad events untouched).
+func apply_key_binds() -> void:
+	for a: String in key_binds:
+		for ev: InputEvent in InputMap.action_get_events(a):
+			if ev is InputEventKey:
+				InputMap.action_erase_event(a, ev)
+		for key: int in key_binds[a]:
+			var ev := InputEventKey.new()
+			ev.physical_keycode = key as Key
+			InputMap.action_add_event(a, ev)
+
+
+## Binds key to slot (0 primary, 1 secondary). A key already used is swapped: the other
+## action takes this slot's old key. Returns a status message ("" when nothing to report).
+func bind_key(action: String, slot: int, key: int) -> String:
+	var mine: Array = key_binds[action]
+	var old: int = mine[slot] if slot < mine.size() else 0
+	if key == old:
+		return ""
+	var msg: String = ""
+	for a: String in key_binds:
+		var other: Array = key_binds[a]
+		var j: int = other.find(key)
+		if j < 0:
+			continue
+		if old == 0 and j == 0:
+			return "%s is the only key for %s" % [key_name(key), BIND_LABELS[a]]
+		if old == 0:
+			other.remove_at(j)
+			msg = "%s removed from %s" % [key_name(key), BIND_LABELS[a]]
+		else:
+			other[j] = old
+			if a != action:
+				msg = "Swapped: %s now uses %s" % [BIND_LABELS[a], key_name(old)]
+	if slot < mine.size():
+		mine[slot] = key
+	else:
+		mine.append(key)
+	apply_key_binds()
+	return msg
+
+
+## Clears a secondary key; primaries (including Pause) can only be replaced, never cleared.
+func clear_key(action: String, slot: int) -> bool:
+	var ks: Array = key_binds[action]
+	if slot == 0 or ks.size() < 2:
+		return false
+	ks.remove_at(1)
+	apply_key_binds()
+	return true
+
+
+## Restores defaults for one action (swapping out of other actions) or for all when action is "".
+func reset_keys(action: String = "") -> void:
+	if action == "":
+		for a: String in BIND_LABELS:
+			key_binds[a] = (KEYS[a] as Array).duplicate()
+		apply_key_binds()
+		return
+	var def: Array = KEYS[action]
+	for slot: int in def.size():
+		bind_key(action, slot, def[slot])
+	if def.size() == 1:
+		clear_key(action, 1)
+
+
+func key_name(key: int) -> String:
+	return OS.get_keycode_string(key as Key)
+
+
+func key_hint(action: String) -> String:
+	var names: PackedStringArray = []
+	for key: int in key_binds[action]:
+		names.append(key_name(key))
+	return " / ".join(names)
 
 
 func load_settings() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(CONFIG_PATH) != OK:
+	if cfg.load(config_path) != OK:
 		apply_preset("medium")
 		return
 	var saved_preset: String = str(cfg.get_value("graphics", "preset", "medium"))
@@ -216,6 +307,15 @@ func load_settings() -> void:
 	for k: String in ["steer_sensitivity", "countersteer_assist"]:
 		if cfg.has_section_key("controls", k):
 			set(k, cfg.get_value("controls", k))
+	for a: String in BIND_LABELS:  # missing / invalid entries fall back to defaults
+		var ks: Array = []
+		var v: Variant = cfg.get_value("controls", "key_" + a, [])
+		if v is Array or v is PackedInt32Array:
+			for k: Variant in v:
+				if typeof(k) == TYPE_INT and int(k) > 0 and not ks.has(int(k)) and ks.size() < 2:
+					ks.append(int(k))
+		key_binds[a] = ks if not ks.is_empty() else (KEYS[a] as Array).duplicate()
+	apply_key_binds()
 	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh"]:
 		if cfg.has_section_key("gameplay", k):
 			set(k, cfg.get_value("gameplay", k))
@@ -235,9 +335,11 @@ func save_settings() -> void:
 		cfg.set_value("audio", k, get(k))
 	for k: String in ["steer_sensitivity", "countersteer_assist"]:
 		cfg.set_value("controls", k, get(k))
+	for a: String in key_binds:
+		cfg.set_value("controls", "key_" + a, key_binds[a])
 	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh"]:
 		cfg.set_value("gameplay", k, get(k))
-	cfg.save(CONFIG_PATH)
+	cfg.save(config_path)
 
 
 func apply_all(root: Node = null) -> void:
