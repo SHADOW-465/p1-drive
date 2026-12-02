@@ -13,6 +13,7 @@ var garage_menu: GarageMenu
 var dealership: Dealership
 var auto_shop: Dealership
 var race_manager: RaceManager
+var traffic_manager: TrafficManager
 var _fade: ColorRect
 var _boot_ready: bool = false
 var _fade_a: float = 1.0
@@ -127,6 +128,11 @@ func _ready() -> void:
 		race_manager.queue_free()
 		race_manager = null
 
+	traffic_manager = TrafficManager.new()
+	traffic_manager.name = "TrafficManager"
+	add_child(traffic_manager)
+	traffic_manager.car = car
+
 	_fade = ColorRect.new()
 	_fade.name = "Fade"
 	_fade.color = Color(0.0, 0.0, 0.0, 1.0)
@@ -207,6 +213,8 @@ func _swap_car(id: String) -> void:
 			shop.car = car
 	if race_manager != null:
 		race_manager.car = car
+	if traffic_manager != null:
+		traffic_manager.car = car
 	world.target = car
 	rig.car = car
 	hud.set_car(car)

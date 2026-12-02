@@ -174,6 +174,9 @@ func _sync_from_settings() -> void:
 				var modes: PackedStringArray = ["clear", "overcast", "rain"]
 				var mi: int = modes.find(str(v))
 				(ctrl as OptionButton).selected = maxi(mi, 0)
+			elif k == "traffic_density":
+				var ti: int = TRAFFIC_IDS.find(str(v))
+				(ctrl as OptionButton).selected = ti if ti >= 0 else 1
 			else:
 				(ctrl as OptionButton).selected = int(v)
 	_syncing = false
@@ -375,6 +378,8 @@ func _refresh_binds(status: String = "") -> void:
 
 const MAP_LABELS: PackedStringArray = ["Horizon Triland", "Lofoten, Norway"]
 const MAP_IDS: PackedStringArray = ["triland", "lofoten"]
+const TRAFFIC_LABELS: PackedStringArray = ["Off", "Low", "Normal"]
+const TRAFFIC_IDS: PackedStringArray = ["off", "low", "normal"]
 
 
 func _build_gameplay_tab() -> void:
@@ -436,6 +441,14 @@ func _build_gameplay_tab() -> void:
 	aopt.item_selected.connect(func(idx: int) -> void: _set_setting("autopilot_max_kmh", 30.0 + 10.0 * idx))
 	arow.add_child(aopt)
 	_ctrls["autopilot_max_kmh"] = aopt
+	var trrow := _row(vb, "Traffic Density", "Ambient NPC traffic on roads (Off / Low / Normal)")
+	var tropt := OptionButton.new()
+	for tl: String in TRAFFIC_LABELS:
+		tropt.add_item(tl)
+	tropt.custom_minimum_size.x = 220.0
+	tropt.item_selected.connect(func(idx: int) -> void: _set_setting("traffic_density", TRAFFIC_IDS[idx]))
+	trrow.add_child(tropt)
+	_ctrls["traffic_density"] = tropt
 
 
 func _on_time_btn(hour: float) -> void:

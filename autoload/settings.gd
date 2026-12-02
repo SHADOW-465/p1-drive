@@ -109,6 +109,8 @@ var music_vol: float = 0.8
 var steer_sensitivity: float = 1.0
 var countersteer_assist: float = 0.5
 
+const TRAFFIC_DENSITIES: PackedStringArray = ["off", "low", "normal"]
+
 # Gameplay
 var auto_headlights: bool = true
 var car_id: String = "mclaren_p1_vecarz"  # data/cars.json id; CarRegistry.resolve() falls back when the asset is missing
@@ -118,6 +120,7 @@ var music_dir: String = ""
 var map_id: String = "triland"  # OsmWorld reads this from CONFIG_PATH at start-up (applies on next start)
 var autopilot_max_kmh: float = 90.0
 var free_play: bool = true  # false: the Car dropdown lists only cars owned (Wallet)
+var traffic_density: String = "low"  # "off" | "low" | "normal"
 
 var paint: Dictionary = {}  # car id -> {"color": Color, "matte": bool}; missing = the car's own colour
 var key_binds: Dictionary = {}  # BIND_LABELS action -> [primary, optional secondary] physical keycodes
@@ -205,7 +208,7 @@ func snapshot() -> Dictionary:
 		"sfx_vol": sfx_vol, "music_vol": music_vol, "steer_sensitivity": steer_sensitivity,
 		"countersteer_assist": countersteer_assist, "auto_headlights": auto_headlights,
 		"weather_mode": weather_mode, "companion_visible": companion_visible, "music_dir": music_dir, "car_id": car_id, "map_id": map_id, "free_play": free_play,
-		"autopilot_max_kmh": autopilot_max_kmh, "key_binds": key_binds.duplicate(true),
+		"autopilot_max_kmh": autopilot_max_kmh, "traffic_density": traffic_density, "key_binds": key_binds.duplicate(true),
 	}
 
 
@@ -309,6 +312,7 @@ func load_settings() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(config_path) != OK:
 		apply_preset("medium")
+		traffic_density = "low"
 		paint.clear()
 		return
 	var saved_preset: String = str(cfg.get_value("graphics", "preset", "medium"))
@@ -334,9 +338,12 @@ func load_settings() -> void:
 					ks.append(int(k))
 		key_binds[a] = ks if not ks.is_empty() else (KEYS[a] as Array).duplicate()
 	apply_key_binds()
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh", "free_play"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh", "free_play", "traffic_density"]:
 		if cfg.has_section_key("gameplay", k):
 			set(k, cfg.get_value("gameplay", k))
+	traffic_density = str(cfg.get_value("gameplay", "traffic_density", "low")).to_lower()
+	if not TRAFFIC_DENSITIES.has(traffic_density):
+		traffic_density = "low"
 	if cfg.has_section_key("gameplay", "autopilot_max_kmh"):
 		autopilot_max_kmh = clampf(float(cfg.get_value("gameplay", "autopilot_max_kmh")), 30.0, 200.0)
 	if music_dir == "":
@@ -360,7 +367,7 @@ func save_settings() -> void:
 		cfg.set_value("controls", k, get(k))
 	for a: String in key_binds:
 		cfg.set_value("controls", "key_" + a, key_binds[a])
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh", "free_play"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh", "free_play", "traffic_density"]:
 		cfg.set_value("gameplay", k, get(k))
 	for id: String in paint:
 		cfg.set_value("paint", id, [paint[id]["color"], paint[id]["matte"]])
@@ -499,6 +506,16 @@ func rain_particle_count() -> int:
 	if preset == "high":
 		return 1000
 	return 600
+
+
+func traffic_cap() -> int:
+	match traffic_density:
+		"off":
+			return 0
+		"normal":
+			return 14 if preset == "high" else 10
+		_:
+			return 6
 
 
 ## True if the flag was passed either as a user arg (after --) or a plain arg.
