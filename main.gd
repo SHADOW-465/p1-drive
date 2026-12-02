@@ -10,6 +10,7 @@ var pause_menu: PauseMenu
 var full_map: FullMap
 var garage: Garage
 var garage_menu: GarageMenu
+var race_manager: RaceManager
 var _fade: ColorRect
 var _boot_ready: bool = false
 var _fade_a: float = 1.0
@@ -101,6 +102,16 @@ func _ready() -> void:
 			garage.queue_free()
 			garage = null
 
+	race_manager = RaceManager.new()
+	race_manager.name = "RaceManager"
+	add_child(race_manager)
+	if race_manager.setup():
+		race_manager.car = car
+		hud.race = race_manager
+	else:
+		race_manager.queue_free()
+		race_manager = null
+
 	_fade = ColorRect.new()
 	_fade.name = "Fade"
 	_fade.color = Color(0.0, 0.0, 0.0, 1.0)
@@ -153,6 +164,8 @@ func _swap_car(id: String) -> void:
 	CarPaint.apply_saved(car)
 	if garage != null:
 		garage.car = car
+	if race_manager != null:
+		race_manager.car = car
 	world.target = car
 	rig.car = car
 	hud.set_car(car)

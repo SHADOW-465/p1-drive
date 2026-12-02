@@ -15,6 +15,7 @@ const KEYS: Dictionary = {
 	"companion_toggle": [KEY_P], "drift_toggle": [KEY_G],
 	"look_left": [KEY_Q], "look_right": [KEY_E],
 	"autopilot_toggle": [KEY_F6], "garage_interact": [KEY_F],  # E is Look Right
+	"race_cancel": [KEY_BACKSPACE],
 }
 ## Rebindable actions (keyboard only) in menu order. companion_toggle stays fixed: nothing handles it yet.
 const BIND_LABELS: Dictionary = {
@@ -24,6 +25,7 @@ const BIND_LABELS: Dictionary = {
 	"autopilot_toggle": "Autopilot", "time_skip": "Time +1h", "radio_next": "Radio Next",
 	"radio_prev": "Radio Previous", "radio_toggle": "Radio Play / Pause", "fps_toggle": "FPS Counter",
 	"pause": "Pause Menu", "garage_interact": "Garage (paint)",
+	"race_cancel": "Cancel Race",
 }
 const PAD_BUTTONS: Dictionary = {
 	"handbrake": 0, "drs": 10, "camera_toggle": 3, "respawn": 4, "radio_next": 14,

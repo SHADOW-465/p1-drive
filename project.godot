@@ -17,6 +17,7 @@ Settings="*res://autoload/settings.gd"
 FpsLog="*res://autoload/fps_log.gd"
 Origin="*res://autoload/origin.gd"
 Radio="*res://autoload/radio.gd"
+Wallet="*res://autoload/wallet.gd"
 
 [debug]
 

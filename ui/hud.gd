@@ -6,10 +6,14 @@ extends Control
 var car: Car
 var sky: DayNight
 var autopilot_kmh: float = 0.0  # > 0 while the player autopilot is on (set by main.gd)
+var race: RaceManager  # null on maps without races
 
 var _radio_lbl: Label
 var _ap_lbl: Label
 var _fps_lbl: Label
+var _cash_lbl: Label
+var _race_lbl: Label
+var _big_lbl: Label
 var _speedo: Speedo
 var _minimap: Minimap
 var _gps: _GpsPanel
@@ -25,6 +29,8 @@ func _ready() -> void:
 	_fps_lbl.visible = Settings.fps_visible
 	_minimap.visible = Settings.minimap_visible
 	set_radio_text(Radio.status_text())
+	_cash_lbl.text = Wallet.money(Wallet.cash)
+	Wallet.cash_changed.connect(func(c: int) -> void: _cash_lbl.text = Wallet.money(c))
 	Radio.track_changed.connect(set_radio_text)
 	Settings.settings_changed.connect(func() -> void:
 		if _fps_lbl != null:
@@ -43,6 +49,24 @@ func _unhandled_input(event: InputEvent) -> void:
 		Settings.fps_visible = not Settings.fps_visible
 		_fps_lbl.visible = Settings.fps_visible
 		get_viewport().set_input_as_handled()
+
+
+func _update_race() -> void:
+	var racing: bool = race != null and race.state == RaceManager.State.RACING
+	var counting: bool = race != null and race.state == RaceManager.State.COUNTDOWN
+	_race_lbl.visible = racing
+	if racing:
+		_race_lbl.text = "%s    CP %d/%d
+Gold %s" % [RaceManager.fmt_time(race.elapsed), mini(race.cp_i + 1, race.cp_count()), race.cp_count(), RaceManager.fmt_time(race.medal_time("gold"))]
+	_big_lbl.visible = counting or (race != null and race.toast_left > 0.0)
+	if counting:
+		_big_lbl.text = str(ceili(race.countdown))
+		_big_lbl.add_theme_font_size_override("font_size", 96)
+	elif _big_lbl.visible:
+		_big_lbl.text = race.toast
+		_big_lbl.add_theme_font_size_override("font_size", 40)
+		var medal_col := {"gold": Color(1.0, 0.82, 0.2), "silver": Color(0.85, 0.88, 0.95), "bronze": Color(0.85, 0.55, 0.3)}
+		_big_lbl.add_theme_color_override("font_color", medal_col.get(race.last_medal, Color(1.0, 0.9, 0.9)))
 
 
 func set_radio_text(txt: String) -> void:
@@ -71,6 +95,7 @@ func _process(dt: float) -> void:
 	_ap_lbl.visible = autopilot_kmh > 0.0
 	if _ap_lbl.visible:
 		_ap_lbl.text = "AUTOPILOT  %d km/h" % roundi(autopilot_kmh)
+	_update_race()
 	if car == null:
 		return
 	var fwd: Vector3 = -car.global_basis.z
@@ -113,6 +138,48 @@ func _build_ui() -> void:
 	_fps_lbl.add_theme_color_override("font_color", Color(0.60, 0.95, 0.55))
 	_fps_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.65))
 	add_child(_fps_lbl)
+
+	_cash_lbl = Label.new()
+	_cash_lbl.set_anchors_preset(PRESET_TOP_RIGHT)
+	_cash_lbl.offset_left = -220.0
+	_cash_lbl.offset_top = 40.0
+	_cash_lbl.offset_right = -18.0
+	_cash_lbl.offset_bottom = 72.0
+	_cash_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_cash_lbl.add_theme_font_size_override("font_size", 22)
+	_cash_lbl.add_theme_color_override("font_color", Color(0.55, 1.0, 0.55))
+	_cash_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.7))
+	_cash_lbl.add_theme_constant_override("shadow_offset_x", 1)
+	_cash_lbl.add_theme_constant_override("shadow_offset_y", 1)
+	add_child(_cash_lbl)
+
+	_race_lbl = Label.new()
+	_race_lbl.set_anchors_preset(PRESET_TOP_WIDE)
+	_race_lbl.offset_top = 44.0
+	_race_lbl.offset_bottom = 110.0
+	_race_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_race_lbl.visible = false
+	_race_lbl.add_theme_font_size_override("font_size", 26)
+	_race_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0))
+	_race_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	_race_lbl.add_theme_constant_override("outline_size", 6)
+	add_child(_race_lbl)
+
+	_big_lbl = Label.new()
+	_big_lbl.set_anchors_preset(PRESET_CENTER_TOP)
+	_big_lbl.anchor_left = 0.0
+	_big_lbl.anchor_right = 1.0
+	_big_lbl.offset_left = 0.0
+	_big_lbl.offset_right = 0.0
+	_big_lbl.anchor_top = 0.22
+	_big_lbl.anchor_bottom = 0.22
+	_big_lbl.offset_top = 0.0
+	_big_lbl.offset_bottom = 120.0
+	_big_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_big_lbl.visible = false
+	_big_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	_big_lbl.add_theme_constant_override("outline_size", 10)
+	add_child(_big_lbl)
 
 	_speedo = Speedo.new()
 	_speedo.car = car
