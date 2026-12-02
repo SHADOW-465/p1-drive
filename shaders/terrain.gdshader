@@ -2,7 +2,7 @@ shader_type spatial;
 // PBR Terrain shader (R2): biome-tinted grass with dual-scale anti-tiling, road-cut/slope dirt,
 // triplanar cliff rock with Whiteout normal blending, coastal sand, mountain snow, micro detail normals,
 // and rain wetness darkening/sheen. Seamless across 1024 m tiles (every UV divides into 1024).
-// UV.x = road cut/embankment dirt mask (bw), UV.y = city biome mask.
+// UV.x = road cut/embankment dirt mask (bw), UV.y = city biome mask, UV2.x = forest, UV2.y = coast weight, COLOR.a = desert weight.
 
 global uniform float wetness;
 
@@ -63,23 +63,30 @@ void fragment() {
 	float city = UV.y;
 	float forest = UV2.x;
 	float desert = COLOR.a;
+	float coast = UV2.y;
 	float nat = 1.0 - city;
 	float slope = 1.0 - clamp(wnrm.y, 0.0, 1.0); // 0 flat .. 1 vertical
+	// Dubai keeps ~45 % desert weight up on Jebel Jais: that still reads as "arid" (no grass, no snow, terracotta rock)
+	float arid = smoothstep(0.08, 0.40, desert);
+	float hi_arid = smoothstep(250.0, 700.0, lpos.y);
+	float alt = smoothstep(300.0, 900.0, lpos.y) * (1.0 - arid);
 
 	// Tile-periodic macro variation for natural splat breakup (1024 / 16 = 64, 1024 / 64 = 16)
 	float macro_a = vnoise(lpos.xz / 16.0, 64.0);
 	float macro_b = vnoise(lpos.xz / 64.0, 16.0);
 
-	// Splat weights: rock on steep slopes, sand near sea level or desert plain, snow on high peaks, subtle dirt only tight to road cuts
-	float w_rock = smoothstep(0.12, 0.27, slope + (macro_a - 0.5) * 0.08) * nat;
-	float w_sand = max(smoothstep(5.0, 1.2, lpos.y), desert * (0.72 + 0.24 * macro_b)) * nat * (1.0 - w_rock * 0.68);
-	float w_snow = smoothstep(300.0, 365.0, lpos.y + (macro_b - 0.5) * 35.0) * smoothstep(0.58, 0.82, wnrm.y);
+	// Splat weights: rock on steep slopes (earlier on high ground and in the desert), sand on beaches / desert flats,
+	// snow only above ~1100 m (Alps summits, never on desert), subtle dirt only tight to road cuts
+	float w_rock = smoothstep(0.12 - 0.05 * alt - 0.04 * arid, 0.27 - 0.08 * alt - 0.07 * arid, slope + (macro_a - 0.5) * 0.08) * nat;
+	float beach = max(smoothstep(5.0, 1.2, lpos.y), coast * smoothstep(14.0, 2.5, lpos.y) * (1.0 - smoothstep(0.10, 0.24, slope)));
+	float w_sand = max(beach, arid * (0.72 + 0.24 * macro_b)) * nat * (1.0 - w_rock * 0.68);
+	float w_snow = smoothstep(1060.0, 1200.0, lpos.y + (macro_b - 0.5) * 70.0) * smoothstep(0.58, 0.82, wnrm.y) * (1.0 - arid);
 	float road_edge_dirt = smoothstep(0.90, 0.995, road_cut) * 0.42;
 	float slope_dirt = smoothstep(0.09, 0.21, slope) * 0.28 * nat * (1.0 - forest * 0.65);
-	float patch_dirt = max(smoothstep(0.74, 0.92, macro_a) * 0.14 * (1.0 - forest * 0.88), desert * 0.28) * nat;
+	float patch_dirt = max(smoothstep(0.74, 0.92, macro_a) * 0.14 * (1.0 - forest * 0.88), arid * 0.22) * nat;
 	float w_dirt = clamp(max(road_edge_dirt, slope_dirt) + patch_dirt, 0.0, 1.0);
 	w_dirt *= (1.0 - w_rock) * (1.0 - w_sand) * (1.0 - w_snow);
-	float w_grass = max(1.0 - w_rock - w_sand - w_snow - w_dirt, 0.0) * (1.0 - desert * 0.94);
+	float w_grass = max(1.0 - w_rock - w_sand - w_snow - w_dirt, 0.0) * (1.0 - arid);
 
 	// Re-normalize weights cleanly
 	float w_sum = max(w_grass + w_dirt + w_rock + w_sand + w_snow, 1e-5);
@@ -111,6 +118,26 @@ void fragment() {
 		g_diff = mix(g_diff * grass_tint, forest_col, clamp(forest * 1.45, 0.0, 1.0));
 		g_diff = mix(g_diff, g_diff * vec3(0.55, 0.58, 0.54), city * 0.65);
 		g_diff *= mix(0.84, 1.16, macro_b);
+		// Alpine meadow dries to straw above the tree line
+		g_diff *= mix(vec3(1.0), vec3(1.10, 0.98, 0.70), smoothstep(750.0, 1150.0, lpos.y) * 0.8);
+		// Farmland: flat open country splits into ~128 m fields (wheat / green crop / ploughed / meadow) with row stripes + hedges
+		float farm = (1.0 - arid) * (1.0 - smoothstep(0.03, 0.09, slope)) * (1.0 - forest) * nat * (1.0 - smoothstep(180.0, 380.0, lpos.y)) * (1.0 - smoothstep(0.2, 0.6, coast));
+		if (farm > 0.02) {
+			vec2 fp = lpos.xz + (vec2(macro_a, macro_b) - 0.5) * 46.0;
+			vec2 fcell = mod(floor(fp / 128.0), 8.0);
+			vec2 ffr = fract(fp / 128.0);
+			float fh = hash(fcell + 3.0);
+			float fh2 = hash(fcell + 41.0);
+			float rows = 0.5 + 0.5 * sin((fh2 > 0.5 ? fp.x : fp.y) * 1.1);
+			vec3 fcol = vec3(1.0);
+			if (fh > 0.82) fcol = vec3(1.42, 1.18, 0.62);       // ripe wheat
+			else if (fh > 0.62) fcol = vec3(1.06, 1.22, 0.70);  // young green crop
+			else if (fh > 0.50) fcol = vec3(1.18, 0.88, 0.68);  // ploughed soil
+			fcol *= 1.0 - 0.10 * rows * step(0.5, fh);
+			float hedge = smoothstep(3.5, 0.8, min(min(ffr.x, 1.0 - ffr.x), min(ffr.y, 1.0 - ffr.y)) * 128.0);
+			fcol *= 1.0 - 0.22 * hedge;
+			g_diff *= mix(vec3(1.0), fcol, farm * 0.85);
+		}
 		col += g_diff * w_grass;
 		ao += mix(0.65, 1.0, g_arm.r) * w_grass;
 		rough += clamp(g_arm.g, 0.78, 0.96) * w_grass;
@@ -153,8 +180,8 @@ void fragment() {
 		// Desaturate warm clay cast into realistic cool alpine granite / Mediterranean limestone
 		float r_lum = dot(r_diff, vec3(0.299, 0.587, 0.114));
 		vec3 cool_rock = mix(vec3(r_lum) * vec3(0.84, 0.86, 0.88), r_diff, 0.35);
-		vec3 desert_rock = r_diff * vec3(1.04, 0.86, 0.68);
-		r_diff = mix(cool_rock, desert_rock, desert);
+		vec3 desert_rock = r_diff * mix(vec3(1.04, 0.86, 0.68), vec3(1.16, 0.72, 0.52), hi_arid); // terracotta on Jebel Jais
+		r_diff = mix(cool_rock, desert_rock, arid);
 		vec3 r_arm = texture(tex_rock_arm, uv_zy).rgb * tri_w.x
 			+ texture(tex_rock_arm, uv_xz).rgb * tri_w.y
 			+ texture(tex_rock_arm, uv_xy).rgb * tri_w.z;
@@ -179,15 +206,19 @@ void fragment() {
 		vec2 uv_s = lpos.xz / 4.0;
 		vec3 s_diff = texture(tex_sand_diff, uv_s).rgb;
 		vec3 s_arm = texture(tex_sand_arm, uv_s).rgb;
-		vec3 desert_tint = vec3(0.94, 0.71, 0.48) * mix(0.86, 1.14, macro_a);
-		s_diff *= mix(vec3(1.04, 1.00, 0.92), desert_tint, desert);
+		// dunes: orange <-> pale gold patches; very flat low basins turn into pale salt pans; high ground goes stony tan
+		vec3 desert_tint = mix(vec3(0.96, 0.66, 0.40), vec3(0.94, 0.78, 0.55), macro_b) * mix(0.86, 1.14, macro_a);
+		float pan = smoothstep(0.55, 0.75, macro_b + (macro_a - 0.5) * 0.3) * (1.0 - smoothstep(0.012, 0.035, slope)) * (1.0 - smoothstep(25.0, 60.0, lpos.y));
+		desert_tint = mix(desert_tint, vec3(0.90, 0.86, 0.78), pan * 0.85);
+		desert_tint = mix(desert_tint, vec3(0.66, 0.50, 0.38), hi_arid * 0.7);
+		s_diff *= mix(vec3(1.04, 1.00, 0.92), desert_tint, arid);
 		col += s_diff * w_sand;
 		ao += mix(0.76, 1.0, s_arm.r) * w_sand;
 		rough += clamp(s_arm.g, 0.74, 0.92) * w_sand;
 		if (nor_fade > 0.01) {
 			vec3 sn = unpack_nor(texture(tex_sand_nor, uv_s).xy, 0.80 * nor_fade);
 			// Crisp wind-blown dune ripples across desert sand
-			float rip = cos((lpos.x * 0.7 + lpos.z * 0.45) * 4.5 + macro_a * 4.0) * 0.14 * desert * nor_fade;
+			float rip = cos((lpos.x * 0.7 + lpos.z * 0.45) * 4.5 + macro_a * 4.0) * 0.14 * arid * (1.0 - hi_arid) * nor_fade;
 			world_n += (t_hor * (sn.x + rip) + b_hor * (sn.y + rip * 0.5) + wnrm * (sn.z - 1.0)) * w_sand;
 		}
 	}

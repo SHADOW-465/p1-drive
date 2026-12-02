@@ -1043,19 +1043,28 @@ def main():
     dens = gaussian_filter(dens, 3.0)
     w_city = np.clip(np.maximum(w_city, smoothstep(0.35, 1.1, dens) * 0.85), 0, 1)
     w_city = np.where(sea_s > 0.5, 0.0, w_city)
-    # desert: dubai region
+    # desert: dubai region. Parks/forest polygons stay green, the shoreline keeps its COAST weight and the high
+    # Jebel Jais ground keeps MOUNTAIN/HILLS weight (desert only fades to 45 % there: the shader reads it as "arid" rock tint).
     db = [r for r in regions if r["region_id"] == "dubai_jais"][0]["bounds_m"]
     dmask = poly_mask([[[db["min"][0], db["min"][1]], [db["max"][0], db["min"][1]], [db["max"][0], db["max"][1]], [db["min"][0], db["max"][1]]]])
     dmask = gaussian_filter(dmask, 4.0)
-    w_desert = np.clip(np.maximum(dmask * 1.1, poly_mask(sand_polys) * 0.9), 0, 1) * (1 - w_city)
-    w_desert = np.where(sea_s > 0.5, 0.0, w_desert)
     forest_poly = gaussian_filter(poly_mask(forest_polys), 1.0)
+    park_poly = gaussian_filter(poly_mask(park_polys), 1.0)
+    green = np.clip(np.maximum(forest_poly * 1.3, park_poly * 1.1), 0, 1)
+    near_sea = gaussian_filter(sea_s, 7.0)
+    w_coast = np.clip(near_sea * 3.0, 0, 1) * (1 - smoothstep(6.0, 40.0, h)) * (1 - w_city)
+    high = smoothstep(250.0, 650.0, h)
+    w_desert = np.clip(np.maximum(dmask * 1.1, poly_mask(sand_polys) * 0.9), 0, 1) * (1 - w_city) * (1 - green) * (1 - 0.55 * high) * (1 - 0.5 * w_coast)
+    w_desert = np.where(sea_s > 0.5, 0.0, w_desert)
     veg = smoothstep(25.0, 120.0, h) * (1.0 - smoothstep(1000.0, 1400.0, h))
-    w_forest = np.clip(np.maximum(forest_poly * 1.3, veg * 0.55 * (1 - dmask)), 0, 1) * (1 - w_city) * (1 - w_desert)
+    w_forest = np.clip(np.maximum(green, veg * 0.55 * (1 - dmask)), 0, 1) * (1 - w_city) * (1 - w_desert)
     w_mount = smoothstep(250.0, 650.0, h) * (1 - w_desert) * (1 - w_city)
     w_hills = smoothstep(60.0, 260.0, h) * (1 - w_mount) * (1 - w_desert) * (1 - w_city)
-    near_sea = gaussian_filter(sea_s, 7.0)
-    w_coast = np.clip(near_sea * 3.0, 0, 1) * (1 - smoothstep(6.0, 40.0, h)) * (1 - w_city) * (1 - w_desert)
+    w_coast = w_coast * (1 - w_desert * 0.5)
+    # Jais stays barren: MOUNTAIN is thinned in Dubai (scatter reads it) and DESERT absorbs the freed weight, so no COUNTRY remainder grows trees
+    w_mount = w_mount * (1 - 0.93 * dmask)
+    w_desert = np.maximum(w_desert, dmask * (1 - green) * (1 - w_city) * (1 - w_mount) * (1 - w_hills) * (1 - 0.5 * w_coast))
+    w_desert = np.where(sea_s > 0.5, 0.0, w_desert)
     planes = [w_city, w_forest, w_desert, w_mount, w_hills, w_coast]
     S = sum(planes)
     sc = np.where(S > 1.0, 1.0 / np.maximum(S, 1e-6), 1.0)

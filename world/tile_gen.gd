@@ -7,7 +7,7 @@ enum { FULL, MID, FAR }
 const TILE: float = 1024.0
 const GRID: PackedInt32Array = [129, 33, 17]  # vertices per side, per LOD
 const SKIRT: PackedFloat32Array = [12.0, 24.0, 40.0]  # skirt drop, hides LOD cracks
-const SNOW_Y: float = 320.0
+const SNOW_Y: float = 1130.0  # Alps summits only; the shader snow band starts ~1060 m
 
 static var _indices: Array[PackedInt32Array] = []
 static var _pal: PackedColorArray = []  # linear: 0..6 biomes, 7 rock, 8 sand, 9 snow
@@ -38,7 +38,8 @@ static func build(tx: int, tz: int, lod: int) -> Dictionary:
 	var cols := PackedColorArray()
 	var desert_w := PackedFloat32Array()
 	var forest_w := PackedFloat32Array()
-	var h: PackedFloat32Array = _heights(tx, tz, n, cols, desert_w, forest_w)
+	var coast_w := PackedFloat32Array()
+	var h: PackedFloat32Array = _heights(tx, tz, n, cols, desert_w, forest_w, coast_w)
 	var bw := PackedFloat32Array()
 	var wg := PackedFloat32Array()
 	var wn: int = (n - 1) / 2 if n == GRID[FULL] else n - 1  # water lattice cells per side
@@ -47,7 +48,7 @@ static func build(tx: int, tz: int, lod: int) -> Dictionary:
 		_carve_water(h, n, wg, wn)
 	if lod != FAR:
 		bw = RoadMesher.stamp(tx, tz, n, lod, h, cols)
-	_terrain(d, tx, tz, n, lod, h, cols, desert_w, forest_w, bw)
+	_terrain(d, tx, tz, n, lod, h, cols, desert_w, forest_w, bw, coast_w)
 	if OsmWorld.enabled:
 		_water_osm(d, tx, tz, n, h, wg, wn)
 		CityChunks.build(d, tx, tz, h, n, lod)
@@ -71,7 +72,7 @@ static func build(tx: int, tz: int, lod: int) -> Dictionary:
 
 
 ## Base heights + biome colours on the (n+2)^2 grid: one cell of margin for border normals.
-static func _heights(tx: int, tz: int, n: int, cols: PackedColorArray, desert_w: PackedFloat32Array, forest_w: PackedFloat32Array) -> PackedFloat32Array:
+static func _heights(tx: int, tz: int, n: int, cols: PackedColorArray, desert_w: PackedFloat32Array, forest_w: PackedFloat32Array, coast_w: PackedFloat32Array = PackedFloat32Array()) -> PackedFloat32Array:
 	var m: int = n + 2
 	var cell: float = TILE / (n - 1)
 	var ox: float = tx * TILE
@@ -89,6 +90,7 @@ static func _heights(tx: int, tz: int, n: int, cols: PackedColorArray, desert_w:
 	cols.resize(m * m)
 	desert_w.resize(m * m)
 	forest_w.resize(m * m)
+	coast_w.resize(m * m)
 	var w := PackedFloat32Array()
 	w.resize(TerrainFn.NB)
 	for j: int in m:
@@ -117,11 +119,12 @@ static func _heights(tx: int, tz: int, n: int, cols: PackedColorArray, desert_w:
 			cols[q] = col
 			desert_w[q] = w[TerrainFn.DESERT]
 			forest_w[q] = w[TerrainFn.FOREST]
+			coast_w[q] = w[TerrainFn.COAST]
 	return h
 
 
 ## Mesh arrays (+ collider heights for FULL) from the margin grid.
-static func _terrain(d: Dictionary, tx: int, tz: int, n: int, lod: int, h: PackedFloat32Array, cols: PackedColorArray, desert_w: PackedFloat32Array, forest_w: PackedFloat32Array, bw: PackedFloat32Array) -> void:
+static func _terrain(d: Dictionary, tx: int, tz: int, n: int, lod: int, h: PackedFloat32Array, cols: PackedColorArray, desert_w: PackedFloat32Array, forest_w: PackedFloat32Array, bw: PackedFloat32Array, coast_w: PackedFloat32Array) -> void:
 	var m: int = n + 2
 	var cell: float = TILE / (n - 1)
 	var ox: float = tx * TILE
@@ -162,14 +165,14 @@ static func _terrain(d: Dictionary, tx: int, tz: int, n: int, lod: int, h: Packe
 			var nat: float = 1.0 - city
 			var road_cut: float = bw[q] if has_bw else 0.0
 			c = c.lerp(rock, smoothstep(0.82, 0.68, nrm.y) * nat)
-			c = c.lerp(snow, smoothstep(SNOW_Y - 25.0, SNOW_Y + 25.0, y) * smoothstep(0.6, 0.8, nrm.y))
+			c = c.lerp(snow, smoothstep(SNOW_Y - 25.0, SNOW_Y + 25.0, y) * smoothstep(0.6, 0.8, nrm.y) * (1.0 - smoothstep(0.08, 0.4, desert_w[q])))
 			c = c.lerp(sand, smoothstep(4.0, 1.5, y) * nat)
 			c.a = desert_w[q]
 			var k: int = j * n + i
 			verts[k] = Vector3(i * cell, y, j * cell)
 			norms[k] = nrm
 			uvs[k] = Vector2(road_cut, city)
-			uvs2[k] = Vector2(forest_w[q], 0.0)
+			uvs2[k] = Vector2(forest_w[q], coast_w[q])
 			vcol[k] = c
 			if not holes.is_empty():
 				var wx: float = ox + i * cell
