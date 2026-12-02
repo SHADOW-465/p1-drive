@@ -14,7 +14,7 @@ const KEYS: Dictionary = {
 	"map_toggle": [KEY_M], "time_skip": [KEY_T], "fps_toggle": [KEY_F3], "pause": [KEY_ESCAPE],
 	"companion_toggle": [KEY_P], "drift_toggle": [KEY_G],
 	"look_left": [KEY_Q], "look_right": [KEY_E],
-	"autopilot_toggle": [KEY_F6],
+	"autopilot_toggle": [KEY_F6], "garage_interact": [KEY_F],  # E is Look Right
 }
 ## Rebindable actions (keyboard only) in menu order. companion_toggle stays fixed: nothing handles it yet.
 const BIND_LABELS: Dictionary = {
@@ -23,7 +23,7 @@ const BIND_LABELS: Dictionary = {
 	"look_left": "Look Left", "look_right": "Look Right", "map_toggle": "Map", "respawn": "Respawn",
 	"autopilot_toggle": "Autopilot", "time_skip": "Time +1h", "radio_next": "Radio Next",
 	"radio_prev": "Radio Previous", "radio_toggle": "Radio Play / Pause", "fps_toggle": "FPS Counter",
-	"pause": "Pause Menu",
+	"pause": "Pause Menu", "garage_interact": "Garage (paint)",
 }
 const PAD_BUTTONS: Dictionary = {
 	"handbrake": 0, "drs": 10, "camera_toggle": 3, "respawn": 4, "radio_next": 14,
@@ -116,6 +116,7 @@ var music_dir: String = ""
 var map_id: String = "triland"  # OsmWorld reads this from CONFIG_PATH at start-up (applies on next start)
 var autopilot_max_kmh: float = 90.0
 
+var paint: Dictionary = {}  # car id -> {"color": Color, "matte": bool}; missing = the car's own colour
 var key_binds: Dictionary = {}  # BIND_LABELS action -> [primary, optional secondary] physical keycodes
 var config_path: String = CONFIG_PATH  # tests point this at a temp file
 
@@ -211,6 +212,19 @@ func restore(d: Dictionary) -> void:
 	apply_key_binds()
 
 
+## Saved garage paint of a car: {"color", "matte"}, or {} for the default colour.
+func get_paint(id: String) -> Dictionary:
+	return paint.get(id, {})
+
+
+## color null clears the entry (default colour).
+func set_paint(id: String, color: Variant, matte: bool = false) -> void:
+	if color is Color:
+		paint[id] = {"color": color, "matte": matte}
+	else:
+		paint.erase(id)
+
+
 ## Replaces the keyboard events of every rebindable action with key_binds (gamepad events untouched).
 func apply_key_binds() -> void:
 	for a: String in key_binds:
@@ -292,6 +306,7 @@ func load_settings() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(config_path) != OK:
 		apply_preset("medium")
+		paint.clear()
 		return
 	var saved_preset: String = str(cfg.get_value("graphics", "preset", "medium"))
 	apply_preset(saved_preset if PRESETS.has(saved_preset) else "medium")
@@ -323,6 +338,11 @@ func load_settings() -> void:
 		autopilot_max_kmh = clampf(float(cfg.get_value("gameplay", "autopilot_max_kmh")), 30.0, 200.0)
 	if music_dir == "":
 		music_dir = _default_music_dir()
+	paint.clear()
+	for id: String in cfg.get_section_keys("paint") if cfg.has_section("paint") else PackedStringArray():
+		var v: Variant = cfg.get_value("paint", id)
+		if v is Array and (v as Array).size() == 2 and v[0] is Color:
+			paint[id] = {"color": v[0], "matte": bool(v[1])}
 
 
 func save_settings() -> void:
@@ -339,6 +359,8 @@ func save_settings() -> void:
 		cfg.set_value("controls", "key_" + a, key_binds[a])
 	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh"]:
 		cfg.set_value("gameplay", k, get(k))
+	for id: String in paint:
+		cfg.set_value("paint", id, [paint[id]["color"], paint[id]["matte"]])
 	cfg.save(config_path)
 
 

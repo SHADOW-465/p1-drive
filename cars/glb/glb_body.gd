@@ -18,6 +18,7 @@ var _head: StandardMaterial3D
 var _tail: StandardMaterial3D
 var _rev: StandardMaterial3D
 var _stop: StandardMaterial3D  ## brake-only lamps (third brake light, separate stop lens): dark until braking
+var _paints: Array[Dictionary] = []  ## {m, col, tex} of every body-paint material, for set_paint_color
 
 
 ## _enter_tree, not _ready: VehicleWheel3D captures its connection point when it enters the tree (runs after us, we are first child).
@@ -415,6 +416,27 @@ func _fix(src: BaseMaterial3D, nm: String) -> StandardMaterial3D:
 	return m
 
 
+## Garage paint: re-tints the shared body-paint materials in place (clearcoat/metallic kept), so every merged
+## surface updates at once and no material is created. matte drops the clearcoat for a satin finish.
+func set_paint_color(c: Color, matte: bool = false) -> void:
+	_tint_paint(c, matte, true)
+
+
+## Back to the car's own colour and gloss.
+func reset_paint() -> void:
+	_tint_paint(Color.WHITE, false, false)
+
+
+func _tint_paint(c: Color, matte: bool, override: bool) -> void:
+	for p: Dictionary in _paints:
+		var m: StandardMaterial3D = p["m"]
+		m.albedo_color = c if override else p["col"]
+		m.albedo_texture = null if override else p["tex"]
+		m.roughness = 0.55 if matte else 0.28
+		m.clearcoat_enabled = not matte
+		m.metallic = 0.3 if matte else 0.55
+
+
 func _paint(src: BaseMaterial3D) -> StandardMaterial3D:
 	var m := src.duplicate() as StandardMaterial3D
 	if def.has("paint_color") and src.albedo_texture == null and not src.resource_name.contains("Black"):
@@ -426,6 +448,8 @@ func _paint(src: BaseMaterial3D) -> StandardMaterial3D:
 	m.clearcoat_enabled = true
 	m.clearcoat = 1.0
 	m.clearcoat_roughness = 0.04
+	if not src.resource_name.contains("Black"):
+		_paints.append({"m": m, "col": m.albedo_color, "tex": m.albedo_texture})
 	return m
 
 

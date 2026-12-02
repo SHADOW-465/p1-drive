@@ -21,6 +21,9 @@ func _ready() -> void:
 	car.player_controlled = false
 	car.position.y = 0.01
 	add_child(car)
+	var paint_arg: String = Settings.arg_value("--paint", "")  # --paint=rrggbb[,matte]: garage paint preview
+	if paint_arg != "":
+		CarPaint.apply(car, Color.html(paint_arg.get_slice(",", 0)), paint_arg.ends_with(",matte"))
 	var aero: ActiveAero = car.find_child("Aero", true, false) as ActiveAero
 	var pose: int = int(Settings.arg_value("--pose", "0"))
 	if aero != null and pose > 0:

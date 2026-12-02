@@ -419,7 +419,7 @@ class _Overlay extends Control:
 			var off: Vector2 = sp - c
 			var inside: bool = off.length() < Minimap.RAD - 10.0
 			var kind: String = p["kind"]
-			var col: Color = Color(1.0, 0.62, 0.20) if kind == "petrol" else Color(1.0, 0.36, 0.62)
+			var col: Color = Color(1.0, 0.62, 0.20) if kind == "petrol" else (Color(0.25, 0.85, 1.0) if kind == "garage" else Color(1.0, 0.36, 0.62))
 			if not inside:
 				var rim: Vector2 = c + off.normalized() * (Minimap.RAD - 4.5)
 				draw_circle(rim, 3.2, Color(col, 0.85))

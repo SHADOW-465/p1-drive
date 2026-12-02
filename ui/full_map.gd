@@ -343,7 +343,7 @@ class _FullMapCanvas extends Control:
 				var pp: Vector2 = _world_to_screen(poi["pos"])
 				if not Rect2(Vector2(-20.0, -20.0), size + Vector2(40.0, 40.0)).has_point(pp):
 					continue
-				var col: Color = Color(1.0, 0.62, 0.20) if str(poi["kind"]) == "petrol" else Color(1.0, 0.36, 0.62)
+				var col: Color = Color(1.0, 0.62, 0.20) if str(poi["kind"]) == "petrol" else (Color(0.25, 0.85, 1.0) if str(poi["kind"]) == "garage" else Color(1.0, 0.36, 0.62))
 				draw_circle(pp, 5.5, Color(0.05, 0.07, 0.10, 0.92))
 				draw_arc(pp, 5.5, 0.0, TAU, 16, col, 1.3, true)
 				draw_circle(pp, 2.2, col)

@@ -8,6 +8,8 @@ var rig: CameraRig
 var hud: HUD
 var pause_menu: PauseMenu
 var full_map: FullMap
+var garage: Garage
+var garage_menu: GarageMenu
 var _fade: ColorRect
 var _boot_ready: bool = false
 var _fade_a: float = 1.0
@@ -27,6 +29,7 @@ func _ready() -> void:
 	Origin.reset()
 	car.set_meta("car_id", "p1")
 	_install_car(Settings.arg_value("--car", Settings.car_id))
+	CarPaint.apply_saved(car)
 	var spawn_w: Vector3 = Vector3(0.0, 20.0, 0.0)
 	var spawn_fwd: Vector3 = Vector3.FORWARD
 	# Every spawn goes through RoadMesher.spawn_pose: a lane of a real road stretch, never a junction pad or a sidewalk.
@@ -83,6 +86,20 @@ func _ready() -> void:
 	full_map.name = "FullMap"
 	full_map.car = car
 	ui.add_child(full_map)
+	garage_menu = GarageMenu.new()
+	garage_menu.name = "GarageMenu"
+	ui.add_child(garage_menu)
+	if RoadGraph.spawn_edge >= 0:
+		garage = Garage.new()
+		garage.name = "Garage"
+		add_child(garage)
+		if garage.place(RoadGraph.spawn_pos):
+			garage.car = car
+			garage.menu = garage_menu
+			print("GARAGE at world (%.1f, %.1f, %.1f)" % [garage.world_pos.x, garage.world_pos.y, garage.world_pos.z])
+		else:
+			garage.queue_free()
+			garage = null
 
 	_fade = ColorRect.new()
 	_fade.name = "Fade"
@@ -133,6 +150,9 @@ func _swap_car(id: String) -> void:
 	if str(car.get_meta("car_id", "p1")) == CarRegistry.resolve(id):
 		return
 	_install_car(id)
+	CarPaint.apply_saved(car)
+	if garage != null:
+		garage.car = car
 	world.target = car
 	rig.car = car
 	hud.set_car(car)
