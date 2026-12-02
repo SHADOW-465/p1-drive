@@ -3,6 +3,7 @@
 	"cars": [
 		{
 			"id": "p1",
+			"price": 0,
 			"name": "McLaren P1 (inspired)",
 			"scene": "res://cars/p1/p1.tscn",
 			"cockpit": {
@@ -125,6 +126,7 @@
 		},
 		{
 			"id": "mclaren_p1_vecarz",
+			"price": 60000,
 			"name": "McLaren P1",
 			"scene": "res://cars/glb/glb_car.tscn",
 			"glb": "res://assets_nc/cars/mclaren_p1_vecarz/model/unz/c4d/mclaren_p1.c4d.fbx",
@@ -437,6 +439,7 @@
 		},
 		{
 			"id": "mclaren_600lt",
+			"price": 25000,
 			"name": "McLaren 600LT",
 			"scene": "res://cars/glb/glb_car.tscn",
 			"glb": "res://assets_nc/cars/mclaren_600lt/source/2019_mclaren_600lt.glb",
@@ -616,6 +619,7 @@
 		},
 		{
 			"id": "koenigsegg_gemera",
+			"price": 120000,
 			"name": "Koenigsegg Gemera",
 			"scene": "res://cars/glb/glb_car.tscn",
 			"glb": "res://assets_nc/cars/koenigsegg_gemera/source/source/2021_koenigsegg_gemera.glb",
@@ -802,6 +806,7 @@
 		},
 		{
 			"id": "bentley_exp10_speed6",
+			"price": 0,
 			"name": "Bentley EXP 10 Speed 6",
 			"scene": "res://cars/glb/glb_car.tscn",
 			"glb": "res://assets_nc/cars/bentley_exp10_speed6/source/model/FINAL_MODEL_1.fbx",

@@ -10,6 +10,8 @@ var pause_menu: PauseMenu
 var full_map: FullMap
 var garage: Garage
 var garage_menu: GarageMenu
+var dealership: Dealership
+var auto_shop: Dealership
 var race_manager: RaceManager
 var _fade: ColorRect
 var _boot_ready: bool = false
@@ -31,6 +33,7 @@ func _ready() -> void:
 	car.set_meta("car_id", "p1")
 	_install_car(Settings.arg_value("--car", Settings.car_id))
 	CarPaint.apply_saved(car)
+	CarUpgrades.apply(car, str(car.get_meta("car_id", "p1")))
 	var spawn_w: Vector3 = Vector3(0.0, 20.0, 0.0)
 	var spawn_fwd: Vector3 = Vector3.FORWARD
 	# Every spawn goes through RoadMesher.spawn_pose: a lane of a real road stretch, never a junction pad or a sidewalk.
@@ -101,6 +104,18 @@ func _ready() -> void:
 		else:
 			garage.queue_free()
 			garage = null
+		var taken: Array[Vector3] = []
+		if garage != null:
+			taken.append(garage.world_pos)
+		var dmenu := DealershipMenu.new()
+		dmenu.name = "DealershipMenu"
+		dmenu.drive_cb = _drive_from_dealer
+		ui.add_child(dmenu)
+		dealership = _place_shop("dealer", dmenu, taken)
+		var tmenu := TuneMenu.new()
+		tmenu.name = "TuneMenu"
+		ui.add_child(tmenu)
+		auto_shop = _place_shop("shop", tmenu, taken)
 
 	race_manager = RaceManager.new()
 	race_manager.name = "RaceManager"
@@ -140,6 +155,28 @@ func _ready() -> void:
 			GpsRoute.place(Vector2(car_w.x, car_w.z), Vector2(float(wp_parts[0]), float(wp_parts[1])))
 
 
+## Roadside dealership / auto shop (Dealership.kind); null when no flat road is left for it.
+func _place_shop(kind: String, menu: GarageMenu, taken: Array[Vector3]) -> Dealership:
+	var d := Dealership.new()
+	d.name = "Dealership" if kind == "dealer" else "AutoShop"
+	d.kind = kind
+	add_child(d)
+	if not d.place(RoadGraph.spawn_pos, taken):
+		d.queue_free()
+		return null
+	d.car = car
+	d.menu = menu
+	taken.append(d.world_pos)
+	print("%s at world (%.1f, %.1f, %.1f)" % [kind.to_upper(), d.world_pos.x, d.world_pos.y, d.world_pos.z])
+	return d
+
+
+func _drive_from_dealer(id: String) -> void:
+	Settings.car_id = id
+	Settings.save_settings()
+	_swap_car(id)
+
+
 ## Replace the player car with CarRegistry id (before refs are wired). Keeps the node name "P1" for tests.
 func _install_car(id: String) -> void:
 	id = CarRegistry.resolve(id)
@@ -162,8 +199,12 @@ func _swap_car(id: String) -> void:
 		return
 	_install_car(id)
 	CarPaint.apply_saved(car)
+	CarUpgrades.apply(car, str(car.get_meta("car_id", "p1")))
 	if garage != null:
 		garage.car = car
+	for shop: Dealership in [dealership, auto_shop]:
+		if shop != null:
+			shop.car = car
 	if race_manager != null:
 		race_manager.car = car
 	world.target = car

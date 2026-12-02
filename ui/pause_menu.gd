@@ -20,6 +20,7 @@ var _tabs: TabContainer
 var _status_lbl: Label
 var _resume_btn: Button
 var _preset_opt: OptionButton
+var _car_ids: PackedStringArray
 var _ctrls: Dictionary = {}
 var _respawn_btn: Button
 var _bind_btns: Dictionary = {}  # action -> [primary Button, secondary Button]
@@ -135,8 +136,20 @@ func _set_setting(key: String, val: Variant) -> void:
 	_status_lbl.text = "Modified (unsaved)"
 
 
+## Cars the Car dropdown offers: all of them in Free Play, else only the owned ones.
+func _fill_cars(opt: OptionButton) -> void:
+	_car_ids = PackedStringArray()
+	opt.clear()
+	for cid: String in CarRegistry.available_ids():
+		if Settings.free_play or Wallet.owns(cid):
+			_car_ids.append(cid)
+			opt.add_item(str(CarRegistry.get_def(cid)["name"]))
+
+
 func _sync_from_settings() -> void:
 	_syncing = true
+	if _ctrls.has("car_id"):
+		_fill_cars(_ctrls["car_id"] as OptionButton)
 	var pidx: int = Settings.PRESET_NAMES.find(Settings.preset)
 	if _preset_opt != null and pidx >= 0:
 		_preset_opt.selected = pidx
@@ -152,7 +165,7 @@ func _sync_from_settings() -> void:
 				val_lbl.text = str(ctrl.get_meta("fmt", "%.2f")) % float(v)
 		elif ctrl is OptionButton:
 			if k == "car_id":
-				(ctrl as OptionButton).selected = maxi(CarRegistry.available_ids().find(str(v)), 0)
+				(ctrl as OptionButton).selected = maxi(_car_ids.find(str(v)), 0)
 			elif k == "map_id":
 				(ctrl as OptionButton).selected = maxi(MAP_IDS.find(str(v)), 0)
 			elif k == "autopilot_max_kmh":
@@ -367,21 +380,27 @@ const MAP_IDS: PackedStringArray = ["triland", "lofoten"]
 func _build_gameplay_tab() -> void:
 	var vb: VBoxContainer = _tab_page("Gameplay")
 	_add_check(vb, "Auto Headlights at Night", "auto_headlights")
-	var car_ids: PackedStringArray = CarRegistry.available_ids()
 	var crow := _row(vb, "Car", "Applies immediately and is remembered (respawns you on the road)")
 	var copt := OptionButton.new()
-	for cid: String in car_ids:
-		copt.add_item(str(CarRegistry.get_def(cid)["name"]))
 	copt.custom_minimum_size.x = 220.0
 	copt.item_selected.connect(func(idx: int) -> void:
 		if _syncing:
 			return
-		Settings.car_id = car_ids[idx]
+		Settings.car_id = _car_ids[idx]
 		Settings.save_settings()
-		car_selected.emit(car_ids[idx])
+		car_selected.emit(_car_ids[idx])
 	)
 	crow.add_child(copt)
 	_ctrls["car_id"] = copt
+	var fp := CheckButton.new()
+	fp.toggled.connect(func(on: bool) -> void:
+		if _syncing:
+			return
+		_set_setting("free_play", on)
+		_sync_from_settings()
+	)
+	_row(vb, "Free Play (all cars)", "Off: the Car list shows only cars you bought at the dealership").add_child(fp)
+	_ctrls["free_play"] = fp
 	var wrow := _row(vb, "Weather", "Clear / Overcast / Rain (Medium particles + wet road)")
 	var wopt := OptionButton.new()
 	for w: String in ["Clear", "Overcast", "Rain"]:

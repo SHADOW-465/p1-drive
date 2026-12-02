@@ -117,6 +117,7 @@ var companion_visible: bool = false
 var music_dir: String = ""
 var map_id: String = "triland"  # OsmWorld reads this from CONFIG_PATH at start-up (applies on next start)
 var autopilot_max_kmh: float = 90.0
+var free_play: bool = true  # false: the Car dropdown lists only cars owned (Wallet)
 
 var paint: Dictionary = {}  # car id -> {"color": Color, "matte": bool}; missing = the car's own colour
 var key_binds: Dictionary = {}  # BIND_LABELS action -> [primary, optional secondary] physical keycodes
@@ -203,7 +204,7 @@ func snapshot() -> Dictionary:
 		"master_vol": master_vol,
 		"sfx_vol": sfx_vol, "music_vol": music_vol, "steer_sensitivity": steer_sensitivity,
 		"countersteer_assist": countersteer_assist, "auto_headlights": auto_headlights,
-		"weather_mode": weather_mode, "companion_visible": companion_visible, "music_dir": music_dir, "car_id": car_id, "map_id": map_id,
+		"weather_mode": weather_mode, "companion_visible": companion_visible, "music_dir": music_dir, "car_id": car_id, "map_id": map_id, "free_play": free_play,
 		"autopilot_max_kmh": autopilot_max_kmh, "key_binds": key_binds.duplicate(true),
 	}
 
@@ -333,7 +334,7 @@ func load_settings() -> void:
 					ks.append(int(k))
 		key_binds[a] = ks if not ks.is_empty() else (KEYS[a] as Array).duplicate()
 	apply_key_binds()
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh", "free_play"]:
 		if cfg.has_section_key("gameplay", k):
 			set(k, cfg.get_value("gameplay", k))
 	if cfg.has_section_key("gameplay", "autopilot_max_kmh"):
@@ -359,7 +360,7 @@ func save_settings() -> void:
 		cfg.set_value("controls", k, get(k))
 	for a: String in key_binds:
 		cfg.set_value("controls", "key_" + a, key_binds[a])
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh", "free_play"]:
 		cfg.set_value("gameplay", k, get(k))
 	for id: String in paint:
 		cfg.set_value("paint", id, [paint[id]["color"], paint[id]["matte"]])
