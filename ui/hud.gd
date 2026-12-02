@@ -7,6 +7,7 @@ var car: Car
 var sky: DayNight
 var autopilot_kmh: float = 0.0  # > 0 while the player autopilot is on (set by main.gd)
 var race: RaceManager  # null on maps without races
+var police: PoliceManager
 
 var _radio_lbl: Label
 var _ap_lbl: Label
@@ -14,6 +15,8 @@ var _fps_lbl: Label
 var _cash_lbl: Label
 var _race_lbl: Label
 var _big_lbl: Label
+var _police_banner: Label
+var _heat_stars: _HeatStars
 var _speedo: Speedo
 var _minimap: Minimap
 var _gps: _GpsPanel
@@ -88,6 +91,29 @@ func set_car(c: Car) -> void:
 	_speedo.set_car(c)
 
 
+func set_police(p: PoliceManager) -> void:
+	police = p
+	if _minimap != null:
+		_minimap.police = p
+	if _heat_stars != null:
+		_heat_stars.police = p
+
+
+func _update_police() -> void:
+	if police == null:
+		return
+	if _heat_stars != null:
+		_heat_stars.police = police
+		_heat_stars.visible = police.heat > 0
+	if _police_banner != null:
+		var show_banner: bool = police.banner_left > 0.0 and police.banner_text != ""
+		_police_banner.visible = show_banner
+		if show_banner:
+			_police_banner.text = police.banner_text
+			var col: Color = Color(1.0, 0.25, 0.28) if police.banner_kind == "busted" else Color(0.32, 0.95, 0.55)
+			_police_banner.add_theme_color_override("font_color", col)
+
+
 func _process(dt: float) -> void:
 	if _fps_lbl.visible:
 		_fps_lbl.text = "FPS %d" % Engine.get_frames_per_second()
@@ -96,6 +122,7 @@ func _process(dt: float) -> void:
 	if _ap_lbl.visible:
 		_ap_lbl.text = "AUTOPILOT  %d km/h" % roundi(autopilot_kmh)
 	_update_race()
+	_update_police()
 	if car == null:
 		return
 	var fwd: Vector3 = -car.global_basis.z
@@ -181,12 +208,36 @@ func _build_ui() -> void:
 	_big_lbl.add_theme_constant_override("outline_size", 10)
 	add_child(_big_lbl)
 
+	_police_banner = Label.new()
+	_police_banner.set_anchors_preset(PRESET_CENTER_TOP)
+	_police_banner.anchor_left = 0.0
+	_police_banner.anchor_right = 1.0
+	_police_banner.offset_left = 0.0
+	_police_banner.offset_right = 0.0
+	_police_banner.anchor_top = 0.22
+	_police_banner.anchor_bottom = 0.22
+	_police_banner.offset_top = 0.0
+	_police_banner.offset_bottom = 130.0
+	_police_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_police_banner.visible = false
+	_police_banner.add_theme_font_size_override("font_size", 52)
+	_police_banner.add_theme_color_override("font_outline_color", Color.BLACK)
+	_police_banner.add_theme_constant_override("outline_size", 10)
+	add_child(_police_banner)
+
+	_heat_stars = _HeatStars.new()
+	_heat_stars.police = police
+	_heat_stars.visible = false
+	_heat_stars.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_heat_stars)
+
 	_speedo = Speedo.new()
 	_speedo.car = car
 	add_child(_speedo)
 
 	_minimap = Minimap.new()
 	_minimap.car = car
+	_minimap.police = police
 	add_child(_minimap)
 
 	_gps = _GpsPanel.new()
@@ -206,6 +257,11 @@ func _layout() -> void:
 	_gps.size = Vector2(Minimap.BOX - 6.0, 50.0) * u
 	_gps.position = Vector2(m * 0.5 + 3.0 * u, _minimap.position.y - _gps.size.y - 4.0 * u)
 	_gps.queue_redraw()
+	if _heat_stars != null:
+		_heat_stars.u = u
+		_heat_stars.size = Vector2(126.0, 52.0) * u
+		_heat_stars.position = Vector2(size.x - _heat_stars.size.x - 18.0 * u, 76.0 * u)
+		_heat_stars.queue_redraw()
 
 
 class _GpsPanel extends Control:
@@ -290,3 +346,60 @@ class _GpsPanel extends Control:
 			sub = "No road reaches this pin"
 		if sub != "":
 			draw_string(Speedo.F_TXT, Vector2(tx, 41.0 * u + 0.35 * ss), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, ss, Color(0.72, 0.80, 0.86))
+
+
+class _HeatStars extends Control:
+	var police: PoliceManager = null
+	var u: float = 1.0
+	var _t: float = 0.0
+
+	func _process(dt: float) -> void:
+		if not visible:
+			return
+		_t += dt
+		queue_redraw()
+
+	func _draw() -> void:
+		if police == null or police.heat <= 0:
+			return
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2(u, u))
+		var h: int = clampi(police.heat, 0, PoliceManager.MAX_HEAT)
+		var bust_p: float = police.bust_progress()
+		var esc_p: float = police.escape_progress()
+		var flash_red: bool = fmod(_t * 4.5, 1.0) < 0.5
+		var accent: Color = Color(1.0, 0.22, 0.26) if flash_red else Color(0.24, 0.62, 1.0)
+		if esc_p > 0.0:
+			accent = Color(0.26, 0.92, 1.0)
+		elif bust_p > 0.0:
+			accent = Color(1.0, 0.20, 0.22)
+		for i: int in PoliceManager.MAX_HEAT:
+			var cx: float = 22.0 + float(i) * 40.0
+			var cy: float = 19.0
+			var filled: bool = i < h
+			var star_pts: PackedVector2Array = _star_poly(Vector2(cx, cy), 14.5, 6.4)
+			var shadow_pts: PackedVector2Array = _star_poly(Vector2(cx + 1.2, cy + 1.8), 14.5, 6.4)
+			draw_colored_polygon(shadow_pts, Color(0.0, 0.0, 0.0, 0.55))
+			if filled:
+				draw_colored_polygon(star_pts, Color(1.0, 0.86, 0.24))
+				var ring := PackedVector2Array(star_pts)
+				ring.append(star_pts[0])
+				draw_polyline(ring, accent, 1.8, true)
+			else:
+				draw_colored_polygon(star_pts, Color(0.08, 0.10, 0.14, 0.58))
+				var ring := PackedVector2Array(star_pts)
+				ring.append(star_pts[0])
+				draw_polyline(ring, Color(0.55, 0.60, 0.68, 0.55), 1.2, true)
+		if bust_p > 0.0 or esc_p > 0.0:
+			var prog: float = bust_p if bust_p > 0.0 else esc_p
+			var bar_col: Color = Color(1.0, 0.24, 0.26) if bust_p > 0.0 else Color(0.26, 0.92, 1.0)
+			draw_rect(Rect2(6.0, 40.0, 114.0, 7.0), Color(0.04, 0.05, 0.08, 0.78))
+			draw_rect(Rect2(7.0, 41.0, 112.0 * prog, 5.0), bar_col)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	static func _star_poly(center: Vector2, r_out: float, r_in: float) -> PackedVector2Array:
+		var pts := PackedVector2Array()
+		for k: int in 10:
+			var ang: float = -PI * 0.5 + float(k) * PI / 5.0
+			var rad: float = r_out if (k % 2 == 0) else r_in
+			pts.append(center + Vector2(cos(ang), sin(ang)) * rad)
+		return pts

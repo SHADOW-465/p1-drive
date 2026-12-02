@@ -14,6 +14,7 @@ var dealership: Dealership
 var auto_shop: Dealership
 var race_manager: RaceManager
 var traffic_manager: TrafficManager
+var police_manager: PoliceManager
 var _fade: ColorRect
 var _boot_ready: bool = false
 var _fade_a: float = 1.0
@@ -133,6 +134,13 @@ func _ready() -> void:
 	add_child(traffic_manager)
 	traffic_manager.car = car
 
+	police_manager = PoliceManager.new()
+	police_manager.name = "PoliceManager"
+	add_child(police_manager)
+	police_manager.car = car
+	police_manager.respawn_cb = _respawn
+	hud.set_police(police_manager)
+
 	_fade = ColorRect.new()
 	_fade.name = "Fade"
 	_fade.color = Color(0.0, 0.0, 0.0, 1.0)
@@ -215,6 +223,8 @@ func _swap_car(id: String) -> void:
 		race_manager.car = car
 	if traffic_manager != null:
 		traffic_manager.car = car
+	if police_manager != null:
+		police_manager.car = car
 	world.target = car
 	rig.car = car
 	hud.set_car(car)

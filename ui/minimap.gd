@@ -19,6 +19,7 @@ const CASE: Color = Color(0.02, 0.03, 0.05, 0.9)
 const CYAN: Color = Color(0.22, 0.93, 1.0)
 
 var car: Car
+var police: PoliceManager = null
 var u: float = 1.0
 
 var _view: SubViewport
@@ -126,7 +127,7 @@ func _process(dt: float) -> void:
 	# the overlay only redraws when something it shows moved (the route animates, so it always does)
 	var steer: float = car.steering
 	var sig: PackedFloat32Array = PackedFloat32Array([_heading, _center_xz.x, _center_xz.y, _radius_m, steer, car.speed_kmh])
-	if sig != _last_sig or GpsRoute.active or _over.region != _region_name:
+	if sig != _last_sig or GpsRoute.active or _over.region != _region_name or (police != null and police.active_count() > 0):
 		_last_sig = sig
 		_over.heading = _heading
 		_over.center_xz = _center_xz
@@ -286,6 +287,7 @@ class _Overlay extends Control:
 			abs_pts.append(pv + p)
 		draw_colored_polygon(abs_pts, Color(1, 1, 1, 1))
 		draw_polyline(PackedVector2Array([abs_pts[0], abs_pts[1], abs_pts[2], abs_pts[3], abs_pts[0]]), Color(0.04, 0.06, 0.09, 0.7), 1.0, true)
+		_draw_police(c, s, t)
 		# rim: inner shade, thin bright ring, outer glow
 		draw_arc(c, Minimap.RAD - 3.0, 0.0, TAU, 96, Color(0, 0, 0, 0.22), 6.0, true)
 		draw_arc(c, Minimap.RAD + 2.2, 0.0, TAU, 96, Color(1, 1, 1, 0.07), 4.0, true)
@@ -434,3 +436,24 @@ class _Overlay extends Control:
 			else:
 				draw_line(sp + Vector2(-2.6, -4.0), sp + Vector2(-2.6, 4.2), col, 1.2, true)
 				draw_colored_polygon(PackedVector2Array([sp + Vector2(-2.6, -4.0), sp + Vector2(3.8, -2.0), sp + Vector2(-2.6, 0.2)]), col)
+
+	func _draw_police(c: Vector2, s: float, t: float) -> void:
+		if map == null or map.police == null:
+			return
+		var pts: PackedVector3Array = map.police.active_world_positions()
+		if pts.is_empty():
+			return
+		var red_on: bool = fmod(t * 5.0, 1.0) < 0.5
+		var col_main: Color = Color(1.0, 0.18, 0.22) if red_on else Color(0.22, 0.58, 1.0)
+		var col_ring: Color = Color(0.22, 0.58, 1.0, 0.85) if red_on else Color(1.0, 0.18, 0.22, 0.85)
+		for wpos: Vector3 in pts:
+			var sp: Vector2 = _to_screen(Vector2(wpos.x, wpos.z), s)
+			var off: Vector2 = sp - c
+			if off.length() < Minimap.RAD - 8.0:
+				draw_circle(sp, 6.2, Color(0.03, 0.04, 0.07, 0.92))
+				draw_circle(sp, 4.4, col_main)
+				draw_arc(sp, 6.4, 0.0, TAU, 18, col_ring, 1.4, true)
+			else:
+				var rim: Vector2 = c + off.normalized() * (Minimap.RAD - 5.0)
+				draw_circle(rim, 5.0, Color(0.03, 0.04, 0.07, 0.90))
+				draw_circle(rim, 3.6, col_main)
