@@ -1,10 +1,11 @@
 class_name TrafficManager
 extends Node3D
-## Pooled real-car NPC traffic on RoadGraph. Allocates MAX_POOL slots, pooled MeshInstance3D
-## copies sharing the cached real GLB/FBX ArrayMeshes from TrafficMesh.car_meshes(), contact-shadow
-## MultiMesh quads, and AnimatableBody3D colliders once; moves cars kinematically along RoadGraph.sample() +
-## lane_offset(), continues across junctions via Autodrive._next_edge_from(), slows for
-## vehicles < 24 m ahead on the same edge/dir, recycles > 450 m cars onto edges 140-360 m
+## Pooled mixed NPC traffic on RoadGraph (~70% Kenney CC0 civilian cars: sedan, taxi, van,
+## truck, SUV, hatchback; ~30% real supercars when assets_nc is present). Allocates MAX_POOL slots,
+## pooled MeshInstance3D copies sharing the cached ArrayMeshes from TrafficMesh.car_meshes(),
+## contact-shadow MultiMesh quads, and AnimatableBody3D colliders once; moves cars kinematically
+## along RoadGraph.sample() + lane_offset(), continues across junctions via Autodrive._next_edge_from(),
+## slows for vehicles < 24 m ahead on the same edge/dir, recycles > 450 m cars onto edges 140-360 m
 ## away, and enables colliders only within 100 m of the player.
 
 const MAX_POOL: int = 14
@@ -24,7 +25,9 @@ const TYPE_SPEEDS: PackedFloat32Array = [26.0, 19.0, 14.0, 13.0, 16.0, 15.0]
 
 var car: Node3D = null
 
-var _car_meshes: Array[ArrayMesh] = []  ## cached real supercar ArrayMeshes from TrafficMesh.car_meshes()
+var _car_meshes: Array[ArrayMesh] = []  ## cached mixed civilian + supercar ArrayMeshes from TrafficMesh.car_meshes()
+var _car_weights: PackedFloat32Array = PackedFloat32Array()  ## normalized spawn weights (~70% civilian, ~30% supercar)
+var _car_is_supercar: PackedByteArray = PackedByteArray()  ## 1 for real supercar slots, 0 for civilian Kenney slots
 var _paint_surfs: PackedInt32Array = PackedInt32Array()  ## "paint" surface index per model (-1 if none)
 var _paint_mats: Array[StandardMaterial3D] = []  ## shared clearcoat paint materials per TrafficMesh.COLORS
 var _car_nodes: Array[MeshInstance3D] = []  ## pooled per-slot visuals (native frustum culling)
@@ -54,6 +57,7 @@ var _prev_car_w: Vector3 = Vector3.ZERO
 var _has_prev_car: bool = false
 var _spawn_timer: float = 0.0
 var _spawn_seq: int = 0
+var _last_model_idx: int = -1
 var _initialized: bool = false
 
 
@@ -91,6 +95,8 @@ func _init_pool() -> void:
 	_local_xf.resize(MAX_POOL)
 
 	_car_meshes = TrafficMesh.car_meshes()
+	_car_weights = TrafficMesh.car_weights()
+	_car_is_supercar = TrafficMesh.car_is_supercar()
 	_paint_mats = TrafficMesh.paint_materials()
 	_paint_surfs.resize(_car_meshes.size())
 	for mi: int in _car_meshes.size():
@@ -112,7 +118,7 @@ func _init_pool() -> void:
 	add_child(_shadow_mmi)
 
 	var box_shape := BoxShape3D.new()
-	box_shape.size = Vector3(2.0, 1.3, 4.7)  # real supercars: ~2.0-2.2 wide, 4.6-5.0 long
+	box_shape.size = Vector3(2.05, 1.5, 4.7)  # mixed civilians & supercars: ~1.9-2.2 wide, 4.2-5.2 long
 
 	for i: int in MAX_POOL:
 		_active[i] = 0
@@ -123,7 +129,7 @@ func _init_pool() -> void:
 		_speed_mul[i] = 0.88 + 0.24 * (float(i % 7) / 6.0)
 		_lane_off[i] = 0.0
 		_color_idx[i] = i % TrafficMesh.COLORS.size()
-		_model_idx[i] = i % _car_meshes.size()
+		_model_idx[i] = _pick_model_idx(i)
 		_world_pos[i] = Vector3.ZERO
 		_world_fwd[i] = Vector3.FORWARD
 		_local_xf[i] = Transform3D.IDENTITY
@@ -145,7 +151,7 @@ func _init_pool() -> void:
 		ab.collision_mask = 0
 		var cs := CollisionShape3D.new()
 		cs.shape = box_shape
-		cs.position = Vector3(0.0, 0.72, 0.0)
+		cs.position = Vector3(0.0, 0.75, 0.0)
 		cs.disabled = true
 		ab.add_child(cs)
 		add_child(ab)
@@ -199,6 +205,50 @@ func _deactivate_slot(i: int) -> void:
 	if i < _car_nodes.size():
 		_car_nodes[i].visible = false
 	_set_collider(i, false, Transform3D.IDENTITY)
+
+
+func _pick_model_idx(slot: int) -> int:
+	var n: int = _car_meshes.size()
+	if n <= 1:
+		return 0
+	var has_civ: bool = false
+	for mi: int in n:
+		if mi < _car_is_supercar.size() and _car_is_supercar[mi] == 0:
+			has_civ = true
+			break
+	var active_sup: int = 0
+	for j: int in MAX_POOL:
+		if j != slot and _active[j] != 0:
+			var mj: int = _model_idx[j]
+			if mj >= 0 and mj < _car_is_supercar.size() and _car_is_supercar[mj] != 0:
+				active_sup += 1
+	var max_sup: int = maxi(1, int(floor(float(maxi(_cap, 1)) * 0.34)))
+	var allow_sup: bool = (not has_civ) or (active_sup < max_sup)
+
+	var total_w: float = 0.0
+	for mi: int in n:
+		if not allow_sup and mi < _car_is_supercar.size() and _car_is_supercar[mi] != 0:
+			continue
+		total_w += _car_weights[mi] if mi < _car_weights.size() else 1.0
+	if total_w <= 1e-6:
+		return 0
+
+	var chosen: int = 0
+	for _attempt: int in 2:
+		var r: float = _rng.randf() * total_w
+		var acc: float = 0.0
+		chosen = 0
+		for mi: int in n:
+			if not allow_sup and mi < _car_is_supercar.size() and _car_is_supercar[mi] != 0:
+				continue
+			acc += _car_weights[mi] if mi < _car_weights.size() else 1.0
+			chosen = mi
+			if r <= acc:
+				break
+		if chosen != _last_model_idx:
+			break
+	_last_model_idx = chosen
+	return chosen
 
 
 func _apply_slot_visual(slot: int) -> void:
@@ -504,7 +554,7 @@ func _populate_slots(slots: Array[int], player_w: Vector3, player_fwd: Vector3) 
 		_dist[slot] = float(chosen.y) * RoadGraph.e_step[chosen.x]
 		_speed[slot] = _cruise_speed(chosen.x, slot) * _rng.randf_range(0.85, 1.0)
 		_color_idx[slot] = (_spawn_seq + slot) % TrafficMesh.COLORS.size()
-		_model_idx[slot] = (_spawn_seq + slot) % _car_meshes.size()
+		_model_idx[slot] = _pick_model_idx(slot)
 		_spawn_seq += 1
 		_apply_slot_visual(slot)
 		_update_pose(slot, 0.0, true)

@@ -1,14 +1,36 @@
 class_name TrafficMesh
 extends RefCounted
-## NPC traffic & police meshes built at runtime from the real player GLB/FBX supercars in
-## data/cars.json (mclaren_p1_vecarz, mclaren_600lt, koenigsegg_gemera, bentley_exp10_speed6).
-## Exterior geometry (body, bumpers, splitters, lights, grilles, wheels) is kept intact with
-## zero decimation; interior-only meshes are omitted behind dark glossy tinted cabin glass.
-## Faces -Z, tyres rest at y = 0, origin centred in X/Z. Surface named "paint" can be overridden
+## NPC traffic & police meshes. Civilian traffic mixes baked Kenney CC0 models from
+## assets/models/cc0_cars/baked/ (~70%: sedan, taxi, van, truck, SUV, luxury SUV, hatchback,
+## sports sedan) with up to 2 real supercars (~30%) built at runtime from data/cars.json when
+## assets_nc is present (100% Kenney civilians if assets_nc is absent). Police builds a full-
+## exterior real supercar mesh with roof lightbar via build_real_car_mesh(). All traffic meshes
+## face -Z, tyres rest at y = 0, origin centred in X/Z. Surface named "paint" can be overridden
 ## per TrafficManager slot with shared clearcoat metallic paint materials without touching any
-## other PBR surface. sedan_mesh() remains as the ~436-tri procedural fallback if assets_nc is absent.
+## other surface. sedan_mesh() remains as the ~436-tri procedural fallback if all assets are absent.
 
 const CARS_JSON: String = "res://data/cars.json"
+const CC0_BAKED_DIR: String = "res://assets/models/cc0_cars/baked"
+const CIVILIAN_WEIGHT_SHARE: float = 0.70
+const SUPERCAR_WEIGHT_SHARE: float = 0.30
+
+# [baked_id, relative_weight] (sums to 70.0 -> 70% civilian share when supercars load, 100% otherwise)
+const CC0_TRAFFIC_SPECS: Array = [
+	["sedan", 15.0],
+	["taxi", 12.0],
+	["van", 11.0],
+	["truck", 10.0],
+	["suv", 9.0],
+	["suv-luxury", 6.0],
+	["hatchback-sports", 4.0],
+	["sedan-sports", 3.0],
+]
+
+# 2 real supercars kept in the traffic mix (~30% combined when assets_nc is present)
+const TRAFFIC_SUPERCAR_IDS: PackedStringArray = [
+	"mclaren_600lt",
+	"bentley_exp10_speed6",
+]
 
 const COLORS: PackedColorArray = [
 	Color(0.86, 0.87, 0.89),  # Alpine White
@@ -31,6 +53,9 @@ const REAL_CAR_IDS: PackedStringArray = [
 static var _sedan_mesh: ArrayMesh = null
 static var _shadow_mesh: PlaneMesh = null
 static var _car_meshes: Array[ArrayMesh] = []
+static var _car_weights: PackedFloat32Array = PackedFloat32Array()
+static var _car_names: PackedStringArray = PackedStringArray()
+static var _car_is_supercar: PackedByteArray = PackedByteArray()
 static var _paint_mats: Array[StandardMaterial3D] = []
 static var _car_defs: Dictionary = {}
 
@@ -45,17 +70,81 @@ static func _get_car_def(id: String) -> Dictionary:
 	return _car_defs.get(id, {}) as Dictionary
 
 
-static func car_meshes() -> Array[ArrayMesh]:
+static func _ensure_car_pool() -> void:
 	if not _car_meshes.is_empty():
-		return _car_meshes
-	for id: String in REAL_CAR_IDS:
+		return
+
+	var civ_meshes: Array[ArrayMesh] = []
+	var civ_raw_w: PackedFloat32Array = PackedFloat32Array()
+	var civ_names: PackedStringArray = PackedStringArray()
+	var civ_w_sum: float = 0.0
+	for spec: Array in CC0_TRAFFIC_SPECS:
+		var id: String = str(spec[0])
+		var w: float = float(spec[1])
+		var path: String = CC0_BAKED_DIR.path_join(id + ".res")
+		if not ResourceLoader.exists(path):
+			continue
+		var m: ArrayMesh = load(path) as ArrayMesh
+		if m != null and m.get_surface_count() > 0:
+			civ_meshes.append(m)
+			civ_raw_w.append(w)
+			civ_names.append(id)
+			civ_w_sum += w
+
+	var sup_meshes: Array[ArrayMesh] = []
+	var sup_names: PackedStringArray = PackedStringArray()
+	for id: String in TRAFFIC_SUPERCAR_IDS:
 		var m: ArrayMesh = build_real_car_mesh(id)
 		if m != null and m.get_surface_count() > 0:
-			_car_meshes.append(m)
+			sup_meshes.append(m)
+			sup_names.append(id)
+
+	var has_civ: bool = not civ_meshes.is_empty()
+	var has_sup: bool = not sup_meshes.is_empty()
+	if has_civ:
+		var civ_share: float = CIVILIAN_WEIGHT_SHARE if has_sup else 1.0
+		var inv_sum: float = civ_share / maxf(civ_w_sum, 1e-4)
+		for i: int in civ_meshes.size():
+			_car_meshes.append(civ_meshes[i])
+			_car_weights.append(civ_raw_w[i] * inv_sum)
+			_car_names.append(civ_names[i])
+			_car_is_supercar.append(0)
+
+	if has_sup:
+		var sup_share: float = SUPERCAR_WEIGHT_SHARE if has_civ else 1.0
+		var each_w: float = sup_share / float(sup_meshes.size())
+		for i: int in sup_meshes.size():
+			_car_meshes.append(sup_meshes[i])
+			_car_weights.append(each_w)
+			_car_names.append(sup_names[i])
+			_car_is_supercar.append(1)
+
 	if _car_meshes.is_empty():
-		push_warning("TrafficMesh: real car assets missing, using the procedural sedan")
+		push_warning("TrafficMesh: CC0 and real car assets missing, using the procedural sedan")
 		_car_meshes.append(sedan_mesh())
+		_car_weights.append(1.0)
+		_car_names.append("procedural_sedan")
+		_car_is_supercar.append(0)
+
+
+static func car_meshes() -> Array[ArrayMesh]:
+	_ensure_car_pool()
 	return _car_meshes
+
+
+static func car_weights() -> PackedFloat32Array:
+	_ensure_car_pool()
+	return _car_weights
+
+
+static func car_names() -> PackedStringArray:
+	_ensure_car_pool()
+	return _car_names
+
+
+static func car_is_supercar() -> PackedByteArray:
+	_ensure_car_pool()
+	return _car_is_supercar
 
 
 static func paint_materials() -> Array[StandardMaterial3D]:
