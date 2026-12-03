@@ -9,25 +9,26 @@ const MAX_DENSITY: float = 1.35
 
 enum { CONIFER, PINE, OAK, SHRUB, FERN, ROCK, GRASS, SAKURA, PALM, TYPE_COUNT }  # SAKURA: Tokyo region only; PALM: coasts of the three regions
 
-const CAPS: PackedInt32Array = [192, 96, 28, 48, 56, 18, 0, 10, 40]  # GRASS is road-placed
+const CAPS: PackedInt32Array = [192, 120, 44, 48, 56, 18, 0, 10, 160]  # GRASS is road-placed
 const HAS_LOD1: PackedByteArray = [1, 1, 1, 0, 0, 1, 0, 1, 1]
 ## Per-instance shader ranges (distance from the camera to each tree): LOD0 crossfades into LOD1 (or out, without
 ## LOD1) over the XFADE metres before VIS_LOD0_END; LOD1 fades out over the last FAR_FADE metres of the scatter range.
-const VIS_LOD0_END: PackedFloat32Array = [110.0, 110.0, 110.0, 120.0, 90.0, 110.0, 80.0, 100.0, 100.0]
+const VIS_LOD0_END: PackedFloat32Array = [110.0, 110.0, 110.0, 120.0, 90.0, 110.0, 80.0, 100.0, 110.0]
 const VIS_MAX_END: PackedFloat32Array = [999.0, 999.0, 999.0, 120.0, 90.0, 999.0, 80.0, 999.0, 999.0]
-const XFADE: float = 20.0
-const FAR_FADE: float = 80.0
+const XFADE: float = 15.0
+const FAR_FADE: float = 15.0
 ## Visibility range padding of a 256 m chunk (culled by its AABB centre); foliage.gdshader clamps each tree's band
 ## distance to centre distance +- margin. Within it trees fade one by one; past it a chunk's near or far corner fades as a
-## group. LOD_MARGIN: LOD0 <-> LOD1 crossfade (groups only trees 45+ m away); FAR_MARGIN: last fade (far / no LOD1).
-## ponytail: the chunk half diagonal (~196 m) would be per tree everywhere, at ~2x the tree triangles.
-const LOD_MARGIN: float = 100.0
-const FAR_MARGIN: float = 40.0
-## Extra visibility range padding: the shader takes the chunk centre height from each tree, not the AABB centre.
-const CULL_SLACK: float = 20.0
+## group. LOD_MARGIN: LOD0 <-> LOD1 crossfade (keeps close-up corner trees in LOD0); FAR_MARGIN: last fade (far / no LOD1).
+const LOD_MARGIN: float = 155.0
+const FAR_MARGIN: float = 80.0
+## Extra visibility range padding: covers vertical elevation span between a tree and its chunk AABB centre on steep hills.
+const CULL_SLACK: float = 45.0
+## Short 15 m engine dither margin at the chunk cull boundary (safety net for extreme vertical cliffs and rock LODs).
+const FADE_MARGIN: float = 15.0
 # Scale-1 crown half extent and height of each LOD0 mesh (baked .res AABBs) and the clear zone kept between it and a road's
 # shoulder: no trunk, crown, shrub or rock stands in a road corridor (RoadMesher.corridor_edge).
-const CROWN: PackedFloat32Array = [3.35, 4.0, 2.99, 0.5, 1.2, 2.2, 0.4, 4.2, 4.5]  # half width of baked tree AABBs (CONIFER = coniferous_tree.glb at 12 m, PINE = pine_quat_a at 14.5 m, OAK = Tree 1, PALM = palm_unused_quaternius at 9 m)
+const CROWN: PackedFloat32Array = [3.35, 3.8, 2.99, 0.5, 1.2, 2.2, 0.4, 4.2, 4.5]  # half width of baked tree AABBs (CONIFER = coniferous_tree.glb at 12 m, PINE = pine_quat_c at 14.5 m, OAK = Tree 1, PALM = palm_unused_quaternius at 9 m)
 const HEIGHT: PackedFloat32Array = [12.0, 14.5, 9.5, 1.6, 1.2, 1.2, 0.55, 9.0, 9.0]
 const CLEAR_ZONE: PackedFloat32Array = [2.0, 2.0, 2.0, 0.6, 0.4, 1.0, 0.2, 2.0, 1.5]
 ## Trees stand on the lowest ground under trunk and crown edges; a slope may bury the trunk up to its bare part
@@ -63,6 +64,7 @@ static func ensure_resources() -> void:
 	arm_img.fill(Color(1.0, 1.0, 0.0))
 	var flat_arm := ImageTexture.create_from_image(arm_img)
 
+	var white := ImageTexture.create_from_image(_white_img())
 	# [name, bark diff, nor, arm, leaf tint, height, wind, own leaf texture (alpha cards) or null, leaf roughness scale]
 	var tree_specs: Array[Array] = [
 		["tree_conifer", con_bark, null, flat_arm, Color(0.58, 0.70, 0.56), 12.0, 0.05, con_needles, 1.0],
@@ -71,10 +73,13 @@ static func ensure_resources() -> void:
 	]
 	for ti: int in tree_specs.size():
 		var sp: Array = tree_specs[ti]
-		if ti == PINE:  # pine_quat_a: flat-colour CC0 low-poly pine, a different silhouette from the needle-card conifer
-			var white := ImageTexture.create_from_image(_white_img())
-			var pb := _fol_mat(foliage_shader, white, null, flat_arm, Color(0.40, 0.27, 0.22), 1.0, 0.0, 0.02, 14.5, 0.92, 0.0, 0.0, 0.0)
-			var pf := _fol_mat(foliage_shader, white, null, flat_arm, Color(0.28, 0.45, 0.26), 1.0, 0.18, 0.05, 14.5, 0.8, 0.0, 0.25, 0.0)
+		if ti == PINE:  # pine_quat_c: textured CC0 pine with bark + normal map and alpha-tested pine frond cards
+			var pine_bark := load("res://assets/models/nature/free_cc0/pine_quat_c_Bark_NormalTree.png") as Texture2D
+			var pine_bark_nor := load("res://assets/models/nature/free_cc0/pine_quat_c_Bark_NormalTree_Normal.png") as Texture2D
+			var pine_leaf := load("res://assets/models/nature/free_cc0/pine_quat_c_Leaf_Pine_C.png") as Texture2D
+			var pb := _fol_mat(foliage_shader, pine_bark, pine_bark_nor, flat_arm, Color(0.82, 0.76, 0.70), 1.0, 0.0, 0.02, 14.5, 0.92, 0.85, 0.0, 0.0)
+			var pf := _fol_mat(foliage_shader, pine_leaf, null, flat_arm, Color(0.86, 0.94, 0.82), 1.0, 0.28, 0.05, 14.5, 0.86, 0.0, 0.25, 0.45)
+			pf.set_shader_parameter("wet_gloss", 0.15)
 			_add_lod_pair("res://assets/models/nature/baked/tree_pine", [pb, pf], [pb.duplicate(), pf.duplicate()], PINE)
 			continue
 		var bark0: ShaderMaterial
@@ -127,9 +132,11 @@ static func ensure_resources() -> void:
 	var sk_bark := _fol_mat(foliage_shader, bark_a_diff, bark_a_nor, bark_a_arm, Color(1.0, 0.90, 0.90), 2.5, 0.0, 0.02, 9.0, 0.92, 1.0, 0.0, 0.0)
 	var sk_fol := _fol_mat(foliage_shader, leaf_diff, leaf_nor, leaf_arm, Color(1.0, 0.78, 0.86), 1.6, 0.32, 0.06, 9.0, 0.68, 0.80, 0.25, 0.0)
 	_add_lod_pair("res://assets/models/nature/baked/tree_sakura", [sk_bark, sk_fol], [sk_bark.duplicate(), sk_fol.duplicate()], SAKURA)
-	# palm_unused_quaternius.glb (CC0, Quaternius): one palette-atlas surface, trunk and fronds.
-	var palm_mat := _fol_mat(foliage_shader, load("res://assets/models/nature/free_cc0/palm_unused_quaternius_Atlas_Pirate.png") as Texture2D, null, flat_arm, Color(1.0, 1.0, 1.0), 1.0, 0.2, 0.09, 9.0, 0.85, 0.0, 0.3, 0.0)
-	_add_lod_pair("res://assets/models/nature/baked/tree_palm", [palm_mat], [palm_mat.duplicate()], PALM)
+	# palm_unused_quaternius.glb (CC0, Quaternius): split into trunk (bark PBR) + fronds (natural coastal palm green + vertex gradient).
+	var palm_bark := _fol_mat(foliage_shader, bark_a_diff, bark_a_nor, bark_a_arm, Color(1.06, 0.92, 0.78), 1.6, 0.0, 0.02, 9.0, 0.92, 0.95, 0.0, 0.0)
+	var palm_frond := _fol_mat(foliage_shader, white, null, flat_arm, Color(0.32, 0.48, 0.20), 1.0, 0.30, 0.09, 9.0, 0.76, 0.0, 0.35, 0.0)
+	palm_frond.set_shader_parameter("wet_gloss", 0.25)
+	_add_lod_pair("res://assets/models/nature/baked/tree_palm", [palm_bark, palm_frond], [palm_bark.duplicate(), palm_frond.duplicate()], PALM)
 	update_shader_ranges()
 
 
@@ -206,9 +213,9 @@ static func _build_conifer_lod1(m0: ArrayMesh) -> ArrayMesh:
 	var oc := PackedColorArray()
 	var oi := PackedInt32Array()
 	var n_cards: int = i1.size() / 12
-	var card_scale: float = 1.24
+	var card_scale: float = 1.18
 	for ci: int in n_cards:
-		if ci % 3 != 0 and ci != n_cards - 1:
+		if ci % 2 != 0 and ci != n_cards - 1:
 			continue
 		var base: int = ci * 6
 		if base + 5 >= v1.size():
@@ -242,9 +249,9 @@ static func _build_oak_lod1(m0: ArrayMesh) -> ArrayMesh:
 	var oc := PackedColorArray()
 	var oi := PackedInt32Array()
 	var n_cards: int = i1.size() / 12
-	var card_scale: float = 1.24
+	var card_scale: float = 1.18
 	for ci: int in n_cards:
-		if ci % 3 != 0:
+		if ci % 2 != 0:
 			continue
 		var counts: Dictionary = {}
 		for k: int in 12:
@@ -571,7 +578,9 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 						continue
 					var w: PackedFloat32Array = TerrainFn.biome_weights(ox + lx, oz + lz)
 					# Palms also line built-up beachfronts (Jumeirah-like: some CITY, strong COAST).
-					if w[TerrainFn.CITY] > (0.5 if type_i == PALM and w[TerrainFn.COAST] > 0.3 else 0.25):
+					if w[TerrainFn.CITY] > (0.65 if type_i == PALM and w[TerrainFn.COAST] > 0.2 else 0.25):
+						continue
+					if (type_i == OAK or type_i == CONIFER or type_i == PINE) and _triland() and oz + lz > 2200.0 and not _in_tokyo(ox + lx, oz + lz) and w[TerrainFn.FOREST] < 0.35:
 						continue
 					if type_i == CONIFER and ny < 0.94 and w[TerrainFn.FOREST] < 0.5:
 						continue
@@ -592,7 +601,7 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 					elif type_i == SAKURA:
 						sc = rng.randf_range(0.85, 1.15)
 					elif type_i == PALM:
-						sc = rng.randf_range(0.8, 1.3)
+						sc = rng.randf_range(0.85, 1.45)
 					elif type_i <= FERN:
 						sc = rng.randf_range(0.80, 1.45)
 					else:
@@ -691,23 +700,22 @@ static func _palm_prob(w: PackedFloat32Array, wx: float, wz: float) -> float:
 	if not _triland():
 		return 0.0
 	if _in_tokyo(wx, wz):
-		return w[TerrainFn.COAST] * 0.15
-	var p: float = w[TerrainFn.COAST] * 0.45
-	if wz > 2200.0:  # Dubai side
-		p += w[TerrainFn.DESERT] * 0.008 + w[TerrainFn.CITY] * w[TerrainFn.COAST] * 0.8
-	return p
+		return w[TerrainFn.COAST] * 0.22
+	if wz > 2200.0:  # Dubai side: coastal palm groves + Jumeirah beachfront + sparse desert oases
+		return minf(w[TerrainFn.COAST] * 1.15 + w[TerrainFn.DESERT] * 0.014 + w[TerrainFn.CITY] * w[TerrainFn.COAST] * 1.6, 1.0)
+	return w[TerrainFn.COAST] * 0.65
 
 
 static func _biome_prob(type_i: int, w: PackedFloat32Array, y: float) -> float:
 	match type_i:
 		SAKURA:
 			return w[TerrainFn.COUNTRY] * 0.22 + w[TerrainFn.HILLS] * 0.10 + w[TerrainFn.COAST] * 0.18
-		CONIFER:  # CAPS 192 (was 128): non-forest terms scaled by 2/3 so only FOREST gets denser
-			return w[TerrainFn.COUNTRY] * 0.053 + w[TerrainFn.HILLS] * 0.16 + w[TerrainFn.FOREST] * 1.4 + w[TerrainFn.MOUNTAIN] * (0.133 if y < 235.0 else 0.013) + w[TerrainFn.COAST] * 0.02
+		CONIFER:
+			return w[TerrainFn.COUNTRY] * 0.075 + w[TerrainFn.HILLS] * 0.21 + w[TerrainFn.FOREST] * 1.4 + w[TerrainFn.MOUNTAIN] * (0.18 if y < 235.0 else 0.015) + w[TerrainFn.COAST] * 0.02
 		PINE:
-			return w[TerrainFn.COUNTRY] * 0.05 + w[TerrainFn.HILLS] * 0.18 + w[TerrainFn.FOREST] * 0.90 + w[TerrainFn.MOUNTAIN] * (0.16 if y < 220.0 else 0.01)
+			return w[TerrainFn.COUNTRY] * 0.085 + w[TerrainFn.HILLS] * 0.24 + w[TerrainFn.FOREST] * 0.95 + w[TerrainFn.MOUNTAIN] * (0.22 if y < 225.0 else 0.015)
 		OAK:
-			return w[TerrainFn.COUNTRY] * 0.52 + w[TerrainFn.HILLS] * 0.30 + w[TerrainFn.FOREST] * 0.18 + w[TerrainFn.COAST] * 0.24 + w[TerrainFn.MOUNTAIN] * 0.03
+			return w[TerrainFn.COUNTRY] * 0.60 + w[TerrainFn.HILLS] * 0.36 + w[TerrainFn.FOREST] * 0.22 + w[TerrainFn.COAST] * 0.24 + w[TerrainFn.MOUNTAIN] * 0.03
 		SHRUB:
 			return w[TerrainFn.COUNTRY] * 0.32 + w[TerrainFn.HILLS] * 0.42 + w[TerrainFn.FOREST] * 0.85 + w[TerrainFn.DESERT] * 0.14 + w[TerrainFn.COAST] * 0.30 + w[TerrainFn.MOUNTAIN] * (0.18 if y < 245.0 else 0.02)
 		FERN:
@@ -820,15 +828,16 @@ static func apply_settings_to_mmi(mmi: MultiMeshInstance3D) -> void:
 		mmi.visibility_range_begin = 0.0
 		mmi.visibility_range_begin_margin = 0.0
 		mmi.visibility_range_end = minf(VIS_LOD0_END[ti], Settings.scatter_range) + (LOD_MARGIN if HAS_LOD1[ti] == 1 else FAR_MARGIN) + CULL_SLACK
-		mmi.visibility_range_end_margin = 0.0
+		mmi.visibility_range_end_margin = FADE_MARGIN
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (Settings.shadow_quality >= 3 and ti != GRASS and ti != FERN and ti != SHRUB) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	else:
-		mmi.visibility_range_begin = maxf(VIS_LOD0_END[ti] - XFADE - LOD_MARGIN - CULL_SLACK, 0.0)
-		mmi.visibility_range_begin_margin = 0.0
+		var b1: float = maxf(VIS_LOD0_END[ti] - XFADE - LOD_MARGIN - CULL_SLACK, 0.0)
+		mmi.visibility_range_begin = b1
+		mmi.visibility_range_begin_margin = FADE_MARGIN if b1 > FADE_MARGIN else 0.0
 		mmi.visibility_range_end = minf(Settings.scatter_range, VIS_MAX_END[ti]) + FAR_MARGIN + CULL_SLACK
-		mmi.visibility_range_end_margin = 0.0
+		mmi.visibility_range_end_margin = FADE_MARGIN
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	var mm: MultiMesh = mmi.multimesh
 	if mm != null:
 		mm.visible_instance_count = clampi(roundi(mm.instance_count * (Settings.scatter_density / MAX_DENSITY)), 0, mm.instance_count)

@@ -41,9 +41,17 @@ func _process(_dt: float) -> bool:
 		quit(0)
 		return true
 
-	_bake_solid(CC0_DIR + "pine_quat_a.glb", "tree_pine", 14.5, 0.9, 3.4)  # CC0 low-poly pine, a different silhouette from the conifer
+	# Quick path: re-bake only pine (pine_quat_c) and palm (palm_unused_quaternius) (run with: -- pine_palm)
+	if OS.get_cmdline_user_args().has("pine_palm"):
+		_bake_pine_c()
+		_bake_palm()
+		print("PINE+PALM BAKE DONE")
+		quit(0)
+		return true
+
+	_bake_pine_c()  # CC0 textured pine (pine_quat_c): bark + alpha pine cards
 	_bake_glb_tree(CONIFER_GLB, "tree_conifer", 12.0, "", 2.0, CONIFER_MATS)
-	_bake_solid(CC0_DIR + "palm_unused_quaternius.glb", "tree_palm", 9.0, 0.4, 1.3)  # CC0 Quaternius palm, one atlas surface
+	_bake_palm()  # CC0 Quaternius palm split into trunk + fronds with clean UVs
 	_bake_glb_tree("res://assets/models/staging/tree-lowpoly/source/Tree 1 and 2.fbx", "tree_oak", 9.5, "Tree 1", TREE_ATLAS_BARK_U)
 	_bake_ph_clump("res://assets/models/nature/shrub_03/shrub_03.gltf", "shrub", [0, 1], 1.35, 0.04, 0.14)
 	_bake_ph_clump("res://assets/models/nature/fern_02/fern_02.gltf", "fern", [0], 0.95, 0.03, 0.22)
@@ -120,6 +128,151 @@ func _bake_solid(path: String, out_name: String, target_height: float, lod0_cell
 	ResourceSaver.save(lod0, OUT_DIR.path_join("%s_lod0.res" % out_name))
 	ResourceSaver.save(lod1, OUT_DIR.path_join("%s_lod1.res" % out_name))
 	print("%s: lod0=%d tris, lod1=%d tris, size=%s, surfaces %d/%d" % [out_name, _tri_count(lod0), _tri_count(lod1), _aabb(surfs).size, lod0.get_surface_count(), lod1.get_surface_count()])
+
+
+## Bakes pine_quat_c.glb (CC0): decimated bark trunk/branches (surface 0) + intact alpha-tested pine cards (surface 1).
+## LOD1 thins foliage by connected card component (never clusters alpha-card vertices) so cards stay crisp at range.
+func _bake_pine_c() -> void:
+	var root: Node = (load(CC0_DIR + "pine_quat_c.glb") as PackedScene).instantiate()
+	var mis: Array[MeshInstance3D] = []
+	_collect(root, mis)
+	var surfs: Array[Dictionary] = [_empty_surf(), _empty_surf()]
+	for mi: MeshInstance3D in mis:
+		var xf: Transform3D = _rel_xf(root, mi)
+		for si: int in mi.mesh.get_surface_count():
+			var mat: Material = mi.get_active_material(si)
+			var nm: String = mat.resource_name.to_lower() if mat != null else ""
+			_append_surface(surfs[0 if ("bark" in nm or "wood" in nm or "trunk" in nm) else 1], mi.mesh.surface_get_arrays(si), xf, Color.WHITE)
+	root.free()
+	var sc: float = 14.5 / maxf(_aabb(surfs).size.y, 0.001)
+	_center_and_ground(surfs, sc)
+	var lod0 := _build_mesh([_decimate(surfs[0], 0.30), surfs[1]])
+	var lod1 := _build_mesh([_decimate(surfs[0], 0.68), _thin_components(surfs[1], 2, 1.24)])
+	ResourceSaver.save(lod0, OUT_DIR.path_join("tree_pine_lod0.res"))
+	ResourceSaver.save(lod1, OUT_DIR.path_join("tree_pine_lod1.res"))
+	print("tree_pine (pine_quat_c): lod0=%d tris, lod1=%d tris, size=%s, surfaces %d/%d" % [_tri_count(lod0), _tri_count(lod1), _aabb(surfs).size, lod0.get_surface_count(), lod1.get_surface_count()])
+
+
+## Bakes palm_unused_quaternius.glb (CC0) split by palette UV (u < 0.03125 = trunk, else = fronds) with clean cylindrical/
+## radial UVs and subtle crown shading so LOD0/LOD1 have zero atlas mipmap bleed or trunk/frond UV corruption.
+func _bake_palm() -> void:
+	var root: Node = (load(CC0_DIR + "palm_unused_quaternius.glb") as PackedScene).instantiate()
+	var mis: Array[MeshInstance3D] = []
+	_collect(root, mis)
+	var surfs: Array[Dictionary] = [_empty_surf(), _empty_surf()]
+	for mi: MeshInstance3D in mis:
+		var xf: Transform3D = _rel_xf(root, mi)
+		for si: int in mi.mesh.get_surface_count():
+			var parts: Array = _split_by_u(mi.mesh.surface_get_arrays(si), 0.03125)
+			# _split_by_u returns [u >= thresh, u < thresh]: fronds are u >= 0.03125, trunk is u < 0.03125
+			if not (parts[1][Mesh.ARRAY_INDEX] as PackedInt32Array).is_empty():
+				_append_surface(surfs[0], parts[1], xf, Color.WHITE)
+			if not (parts[0][Mesh.ARRAY_INDEX] as PackedInt32Array).is_empty():
+				_append_surface(surfs[1], parts[0], xf, Color.WHITE)
+	root.free()
+	var sc: float = 9.0 / maxf(_aabb(surfs).size.y, 0.001)
+	_center_and_ground(surfs, sc)
+	# Trunk: cylindrical bark UVs + gentle base/crown AO
+	var tv: PackedVector3Array = surfs[0]["v"]
+	var tu: PackedVector2Array = surfs[0]["u"]
+	var tc: PackedColorArray = surfs[0]["c"]
+	var t_max_y: float = 0.1
+	for p: Vector3 in tv:
+		t_max_y = maxf(t_max_y, p.y)
+	for k: int in tv.size():
+		var p: Vector3 = tv[k]
+		tu[k] = Vector2(atan2(p.x, p.z) / TAU + 0.5, p.y / 3.0)
+		var h_f: float = clampf(p.y / t_max_y, 0.0, 1.0)
+		var ao: float = lerpf(0.86, 1.0, smoothstep(0.0, 0.35, h_f)) * lerpf(1.0, 0.80, smoothstep(0.75, 1.0, h_f))
+		tc[k] = Color(ao, ao, ao, 1.0)
+	# Fronds: radial UVs + darker crown heart -> sunlit warm-green arching tips
+	var fv: PackedVector3Array = surfs[1]["v"]
+	var fu: PackedVector2Array = surfs[1]["u"]
+	var fc: PackedColorArray = surfs[1]["c"]
+	var f_ctr := Vector3.ZERO
+	if not fv.is_empty():
+		for p: Vector3 in fv:
+			f_ctr += p
+		f_ctr /= float(fv.size())
+	var f_max_r: float = 0.1
+	for p: Vector3 in fv:
+		f_max_r = maxf(f_max_r, Vector2(p.x - f_ctr.x, p.z - f_ctr.z).length())
+	for k: int in fv.size():
+		var p: Vector3 = fv[k]
+		var r: float = Vector2(p.x - f_ctr.x, p.z - f_ctr.z).length() / f_max_r
+		fu[k] = Vector2(r, atan2(p.x - f_ctr.x, p.z - f_ctr.z) / TAU * 4.0)
+		var s: float = lerpf(0.76, 1.12, smoothstep(0.08, 0.92, r))
+		fc[k] = Color(s * lerpf(0.94, 1.06, r), s, s * lerpf(0.96, 0.88, r), 1.0)
+	var lod0 := _build_mesh([_decimate(surfs[0], 0.14), surfs[1]])
+	var lod1 := _build_mesh([_decimate(surfs[0], 0.50), _decimate(surfs[1], 0.58)])
+	ResourceSaver.save(lod0, OUT_DIR.path_join("tree_palm_lod0.res"))
+	ResourceSaver.save(lod1, OUT_DIR.path_join("tree_palm_lod1.res"))
+	print("tree_palm: lod0=%d tris, lod1=%d tris, size=%s, surfaces %d/%d" % [_tri_count(lod0), _tri_count(lod1), _aabb(surfs).size, lod0.get_surface_count(), lod1.get_surface_count()])
+
+
+## Keeps every stride-th connected triangle component of an alpha-card surface and scales each kept card around its centre.
+func _thin_components(s: Dictionary, stride: int, card_scale: float) -> Dictionary:
+	var v: PackedVector3Array = s["v"]
+	var n: PackedVector3Array = s["n"]
+	var u: PackedVector2Array = s["u"]
+	var c: PackedColorArray = s["c"]
+	var idx: PackedInt32Array = s["i"]
+	if v.is_empty() or idx.is_empty():
+		return s
+	var parent := PackedInt32Array()
+	parent.resize(v.size())
+	for k: int in v.size():
+		parent[k] = k
+	for t: int in range(0, idx.size(), 3):
+		var ra: int = _uf_find(parent, idx[t])
+		var rb: int = _uf_find(parent, idx[t + 1])
+		var rc: int = _uf_find(parent, idx[t + 2])
+		parent[rb] = ra
+		parent[rc] = ra
+	var comps: Dictionary = {}  # root -> Array of triangle start indices
+	for t: int in range(0, idx.size(), 3):
+		var r: int = _uf_find(parent, idx[t])
+		if not comps.has(r):
+			comps[r] = []
+		(comps[r] as Array).append(t)
+	var ov := PackedVector3Array()
+	var on := PackedVector3Array()
+	var ou := PackedVector2Array()
+	var oc := PackedColorArray()
+	var oi := PackedInt32Array()
+	var ci: int = 0
+	for r: int in comps:
+		var tris: Array = comps[r]
+		var keep: bool = (ci % stride == 0)
+		ci += 1
+		if not keep:
+			continue
+		var v_used: Dictionary = {}
+		var ctr := Vector3.ZERO
+		for t: int in tris:
+			for k: int in 3:
+				var vi: int = idx[t + k]
+				if not v_used.has(vi):
+					v_used[vi] = true
+					ctr += v[vi]
+		ctr /= maxf(float(v_used.size()), 1.0)
+		var v_map: Dictionary = {}
+		for vi: int in v_used:
+			v_map[vi] = ov.size()
+			ov.append(ctr + (v[vi] - ctr) * card_scale)
+			on.append(n[vi])
+			ou.append(u[vi])
+			oc.append(c[vi])
+		for t: int in tris:
+			oi.append_array([int(v_map[idx[t]]), int(v_map[idx[t + 1]]), int(v_map[idx[t + 2]])])
+	return {"v": ov, "n": on, "u": ou, "c": oc, "i": oi}
+
+
+func _uf_find(parent: PackedInt32Array, x: int) -> int:
+	while parent[x] != x:
+		parent[x] = parent[parent[x]]
+		x = parent[x]
+	return x
 
 
 func _bake_scots_pine() -> void:

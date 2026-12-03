@@ -70,14 +70,18 @@ void vertex() {
 }
 
 void fragment() {
-	// Per-tree dithered crossfade: a fade-in keeps exactly the noise values the matching fade-out drops,
-	// so LOD0 and LOD1 over the same band cover every pixel once (no see-through, no double shimmer).
-	float noise = ign(FRAGCOORD.xy);
-	if (fade_in_end > fade_in_start && noise < 1.0 - smoothstep(fade_in_start, fade_in_end, inst_dist.x)) {
-		discard;
-	}
-	if (fade_out_end > fade_out_start && noise >= 1.0 - smoothstep(fade_out_start, fade_out_end, inst_dist.y)) {
-		discard;
+	// Per-tree dithered crossfade (only inside the short 15 m fade bands): a fade-in keeps exactly the noise values
+	// the matching fade-out drops, so LOD0 and LOD1 over the same band cover every pixel once (no see-through, no pop).
+	bool in_fade_in = fade_in_end > fade_in_start && inst_dist.x < fade_in_end;
+	bool in_fade_out = fade_out_end > fade_out_start && inst_dist.y > fade_out_start;
+	if (in_fade_in || in_fade_out) {
+		float noise = ign(FRAGCOORD.xy);
+		if (in_fade_in && noise < 1.0 - smoothstep(fade_in_start, fade_in_end, inst_dist.x)) {
+			discard;
+		}
+		if (in_fade_out && noise >= 1.0 - smoothstep(fade_out_start, fade_out_end, inst_dist.y)) {
+			discard;
+		}
 	}
 
 	vec2 t_uv = UV * uv_scale;
