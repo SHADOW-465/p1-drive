@@ -26,8 +26,9 @@ static func build(d: Dictionary, tx: int, tz: int) -> void:
 
 	var t_verts: PackedVector3Array = d.get("verts", PackedVector3Array())
 	var used_sites: Array[Vector2] = []
+	var p_faces := PackedVector3Array()
 
-	var any: bool = _build_petrol(tx, tz, origin, used_sites, verts, norms, uvs, cols, idx, g_verts, g_norms, g_uvs, g_cols, g_idx)
+	var any: bool = _build_petrol(tx, tz, origin, t_verts, used_sites, verts, norms, uvs, cols, idx, g_verts, g_norms, g_uvs, g_cols, g_idx, p_faces)
 	if _build_landmarks(tx, tz, origin, t_verts, used_sites, verts, norms, uvs, cols, idx, g_verts, g_norms, g_uvs, g_cols, g_idx):
 		any = true
 	if _build_rural_clusters(tx, tz, origin, t_verts, used_sites, verts, norms, uvs, cols, idx, g_verts, g_norms, g_uvs, g_cols, g_idx):
@@ -42,40 +43,13 @@ static func build(d: Dictionary, tx: int, tz: int) -> void:
 		_append(gd, g_verts, g_norms, g_uvs, g_cols, g_idx)
 		pd["glow"] = gd
 	d["props"] = pd
+	if not p_faces.is_empty():
+		var pf: PackedVector3Array = d.get("prop_faces", PackedVector3Array())
+		d["prop_faces"] = pf + p_faces
 
 
-static func _build_petrol(tx: int, tz: int, origin: Vector3, used_sites: Array[Vector2], verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, g_verts: PackedVector3Array, g_norms: PackedVector3Array, g_uvs: PackedVector2Array, g_cols: PackedColorArray, g_idx: PackedInt32Array) -> bool:
-	var conc := Color(0.75, 0.74, 0.71).srgb_to_linear()
-	conc.a = 0.45
-	var post := Color(0.36, 0.38, 0.41).srgb_to_linear()
-	post.a = 0.25
-	var lamp := Color(1.0, 0.86, 0.62, 0.84)
-	var red := Color(0.85, 0.12, 0.10).srgb_to_linear()
-	red.a = 0.45
-	var any: bool = false
-	for p: Dictionary in OsmWorld.meta.get("petrol", []):
-		var pos: Array = p["pos"]
-		if floori(float(pos[0]) / TileGen.TILE) != tx or floori(float(pos[2]) / TileGen.TILE) != tz:
-			continue
-		var yaw: float = deg_to_rad(float(p.get("yaw", 0.0)))
-		var fwd := Vector3(sin(yaw), 0.0, cos(yaw))
-		var rt: Vector3 = fwd.cross(Vector3.UP).normalized()
-		var c := Vector3(float(pos[0]) - origin.x, float(pos[1]), float(pos[2]) - origin.z)
-		if not _site_clear(c, fwd, rt, origin):
-			continue
-		any = true
-		used_sites.append(Vector2(c.x, c.z))
-		RoadMesher._add_box(c + Vector3(0.0, -0.1, 0.0), fwd, rt, Vector3(26.0, 0.5, 18.0), conc, verts, norms, uvs, cols, idx)
-		RoadMesher._add_box(c + Vector3(0.0, 5.6, 0.0), fwd, rt, Vector3(18.0, 0.5, 11.0), conc, verts, norms, uvs, cols, idx)
-		RoadMesher._add_box(c + Vector3(0.0, 5.95, 0.0), fwd, rt, Vector3(18.2, 0.25, 11.2), red, verts, norms, uvs, cols, idx)
-		for sx: float in [-1.0, 1.0]:
-			for sz: float in [-1.0, 1.0]:
-				RoadMesher._add_box(c + rt * (sx * 7.5) + fwd * (sz * 4.0) + Vector3(0.0, 2.8, 0.0), fwd, rt, Vector3(0.5, 5.6, 0.5), post, verts, norms, uvs, cols, idx)
-			RoadMesher._add_box(c + rt * (sx * 3.0) + Vector3(0.0, 0.8, 0.0), fwd, rt, Vector3(1.0, 1.5, 6.0), post, verts, norms, uvs, cols, idx)
-		RoadMesher._add_box(c + rt * 12.5 + fwd * 7.0 + Vector3(0.0, 4.0, 0.0), fwd, rt, Vector3(0.6, 8.0, 0.6), post, verts, norms, uvs, cols, idx)
-		RoadMesher._add_box(c + rt * 12.5 + fwd * 7.0 + Vector3(0.0, 8.6, 0.0), fwd, rt, Vector3(2.6, 1.6, 0.5), lamp, verts, norms, uvs, cols, idx)
-		RoadMesher._add_glow_quad(c + Vector3(0.0, 5.3, 0.0), fwd, rt, 8.0, Color(1.0, 0.84, 0.56, 1.0), g_verts, g_norms, g_uvs, g_cols, g_idx)
-	return any
+static func _build_petrol(tx: int, tz: int, origin: Vector3, t_verts: PackedVector3Array, used_sites: Array[Vector2], verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, g_verts: PackedVector3Array, g_norms: PackedVector3Array, g_uvs: PackedVector2Array, g_cols: PackedColorArray, g_idx: PackedInt32Array, faces: PackedVector3Array) -> bool:
+	return PetrolStation.build_all(tx, tz, origin, t_verts, used_sites, verts, norms, uvs, cols, idx, g_verts, g_norms, g_uvs, g_cols, g_idx, faces)
 
 
 static func _build_landmarks(tx: int, tz: int, origin: Vector3, t_verts: PackedVector3Array, used_sites: Array[Vector2], verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, g_verts: PackedVector3Array, g_norms: PackedVector3Array, g_uvs: PackedVector2Array, g_cols: PackedColorArray, g_idx: PackedInt32Array) -> bool:
