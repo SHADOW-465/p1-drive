@@ -1,6 +1,9 @@
 class_name TrafficMesh
 extends RefCounted
-## Low-poly procedural sedan ArrayMesh (~436 tris, 2 materials, wheels baked in) and
+## NPC traffic meshes: Kenney Car Kit (CC0) cars baked to ~2k tris by tools/bake_traffic_meshes.gd
+## (wheels baked in, faces -Z, tyres at y = 0). Surface "paint" (vertex_color_use_as_albedo) is tinted by the
+## MultiMesh instance colour; "trim" keeps the Kenney colormap texture (taxi is all trim). car_meshes() falls back to the
+## low-poly procedural sedan ArrayMesh (~436 tris, 2 materials, wheels baked in) and
 ## contact-shadow quad for pooled MultiMesh NPC traffic. Faces -Z, tires rest at y = 0.
 ## Surface 0 uses vertex_color_use_as_albedo so MultiMesh.use_colors tints body paint only;
 ## Surface 1 (tinted glass, wheels, grilles) keeps its own dark charcoal material.
@@ -16,8 +19,31 @@ const COLORS: PackedColorArray = [
 	Color(0.82, 0.32, 0.05),  # Burnt Orange
 ]
 
+## Baked from assets/models/cc0_cars/*.glb (re-run tools/bake_traffic_meshes.gd after changing a model)
+const CAR_MESHES: PackedStringArray = [
+	"res://assets/models/cc0_cars/baked/sedan.res",
+	"res://assets/models/cc0_cars/baked/taxi.res",
+	"res://assets/models/cc0_cars/baked/suv.res",
+	"res://assets/models/cc0_cars/baked/hatchback-sports.res",
+	"res://assets/models/cc0_cars/baked/van.res",
+	"res://assets/models/cc0_cars/baked/sedan-sports.res",
+]
+
 static var _sedan_mesh: ArrayMesh = null
 static var _shadow_mesh: PlaneMesh = null
+static var _car_meshes: Array[ArrayMesh] = []
+
+
+static func car_meshes() -> Array[ArrayMesh]:
+	if not _car_meshes.is_empty():
+		return _car_meshes
+	for p: String in CAR_MESHES:
+		if ResourceLoader.exists(p):
+			_car_meshes.append(load(p) as ArrayMesh)
+	if _car_meshes.is_empty():
+		push_warning("TrafficMesh: baked car meshes missing, using the procedural sedan")
+		_car_meshes.append(sedan_mesh())
+	return _car_meshes
 
 
 static func sedan_mesh() -> ArrayMesh:

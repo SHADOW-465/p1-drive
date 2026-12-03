@@ -15,6 +15,9 @@ All third-party assets in `assets/` are CC0 (Public Domain), except those listed
 | Rock Face 03 1K PBR (`assets/textures/ground/rock_face_03/`) | Dario Barresi, Rico Cilliers | https://polyhaven.com/a/rock_face_03 | CC0 | `shaders/terrain.gdshader`, `world/tile_node.gd` |
 | Sand 01 1K PBR (`assets/textures/ground/sand_01/`) | Rob Tuytel | https://polyhaven.com/a/sand_01 | CC0 | `shaders/terrain.gdshader`, `world/tile_node.gd` |
 | Mature Scots Pine Tree (`assets/models/nature/scots_pine.glb`) | Innerscene | https://www.innerscene.com/tools/library/3d-parts/mature-scots-pine-tree-280307e1 | CC0 | `world/scatter.gd` |
+| Palm Tree (`assets/models/nature/free_cc0/palm_unused_quaternius.glb`) | Quaternius | https://quaternius.com | CC0 | `tools/bake_nature_meshes.gd` (baked to `tree_palm`), `world/scatter.gd` |
+| Pine tree A (`assets/models/nature/free_cc0/pine_quat_a.glb`) | Quaternius | https://quaternius.com | CC0 | `tools/bake_nature_meshes.gd` (baked to `tree_pine`), `world/scatter.gd` |
+| Car Kit: police, sedan, sedan-sports, taxi, suv, hatchback-sports, van (`assets/models/cc0_cars/*.glb`, License.txt) | Kenney (kenney.nl) | https://kenney.nl/assets/car-kit | CC0 | `tools/bake_traffic_meshes.gd` (baked to `assets/models/cc0_cars/baked/`), `world/traffic_mesh.gd`, `world/police_car.gd` |
 | Conifer Light Sprays (`assets/models/nature/conifer_tree.glb`) | Innerscene | https://www.innerscene.com/tools/library/3d-parts/conifer-light-sprays-1014156d | CC0 | `world/scatter.gd` |
 | Oak Street Tree Light Canopy (`assets/models/nature/oak_tree.glb`) | Innerscene | https://www.innerscene.com/tools/library/3d-parts/oak-street-tree-light-canopy-a469b6df | CC0 | `world/scatter.gd`, `world/hero/city_downtown.gd` |
 | Shrub 03 (`assets/models/nature/shrub_03/`) | Rico Cilliers | https://polyhaven.com/a/shrub_03 | CC0 | `world/scatter.gd`, `world/hero/city_downtown.gd` |

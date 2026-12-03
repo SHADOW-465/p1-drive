@@ -1,8 +1,10 @@
 class_name PoliceCar
 extends Node3D
-## Kinematic police cruiser: procedural black/white sedan + flashing red/blue roof lightbar
-## (~524 tris, 2 surfaces / 2 draw calls), RoadGraph A* pursuit via GpsRoute._solve(),
-## 45 m direct-intercept blend, 1.05x straight-line rubber-banding, and 3 s stuck snap-back.
+## Kinematic police cruiser: Kenney Car Kit police.glb (CC0, baked by tools/bake_traffic_meshes.gd) whose own
+## roof lightbar faces flash red/blue (real_mesh(); cruiser_mesh() is the ~524-tri procedural fallback),
+## RoadGraph A* pursuit via GpsRoute._solve(), 45 m direct-intercept blend, 1.12x rubber-banding, 3 s stuck snap-back.
+## Kept on the road slab (lateral clamp, never across an undivided highway median) and, within 100 m, test-moved
+## against world statics (barriers, walls) so it slides along them instead of ghosting through.
 
 const REPATH_INTERVAL: float = 1.5
 const BLEND_DIST: float = 45.0
@@ -11,13 +13,18 @@ const STUCK_TIME: float = 3.0
 const STUCK_MOVE_M: float = 4.0
 const PLAYER_ENV_M: float = 4.4
 const PEER_SEP_M: float = 6.5
-const RUBBER_BAND_MUL: float = 1.05
+const RUBBER_BAND_MUL: float = 1.12
+const CAR_HALF_W: float = 1.1  # baked Kenney police is 2.1 m wide
+const MEDIAN_HALF_W: float = 0.14  # undivided highway centre barrier (RoadMesher median strip)
 
 # Heat 1..3 pursuit cruise floor and top speed cap (m/s)
-const HEAT_BASE_SPEED: PackedFloat32Array = [28.0, 33.0, 38.0]
+const HEAT_BASE_SPEED: PackedFloat32Array = [30.0, 35.0, 40.0]
 const HEAT_MAX_SPEED: PackedFloat32Array = [68.0, 76.0, 85.0]
 
+const POLICE_MESH: String = "res://assets/models/cc0_cars/baked/police.res"
+
 static var _cruiser_mesh: ArrayMesh = null
+static var _real_mesh: ArrayMesh = null
 static var _lightbar_mat: StandardMaterial3D = null
 
 var slot: int = 0
@@ -30,6 +37,7 @@ var edge_idx: int = 0
 var repath_timer: float = 0.0
 var stuck_timer: float = 0.0
 var snap_back_count: int = 0
+var wall_hits: int = 0
 
 var _stuck_anchor: Vector3 = Vector3.ZERO
 var _route_pts: PackedVector2Array = PackedVector2Array()
@@ -65,6 +73,24 @@ static func cruiser_mesh() -> ArrayMesh:
 	_add_surface(m, light_mb, _lightbar_mat)
 	_cruiser_mesh = m
 	return _cruiser_mesh
+
+
+## Kenney police car; its own "lightbar" surface (red/blue roof faces) gets the shared flashing material.
+## Falls back to cruiser_mesh().
+static func real_mesh() -> ArrayMesh:
+	if _real_mesh != null:
+		return _real_mesh
+	if not ResourceLoader.exists(POLICE_MESH):
+		push_warning("PoliceCar: baked police mesh missing, using the procedural cruiser")
+		_real_mesh = cruiser_mesh()
+		return _real_mesh
+	_real_mesh = (load(POLICE_MESH) as ArrayMesh).duplicate() as ArrayMesh
+	if _lightbar_mat == null:
+		cruiser_mesh()  # creates the shared flashing lightbar material
+	for si: int in _real_mesh.get_surface_count():
+		if _real_mesh.surface_get_name(si) == "lightbar":
+			_real_mesh.surface_set_material(si, _lightbar_mat)
+	return _real_mesh
 
 
 static func update_lightbar_flash(t: float) -> void:
@@ -305,7 +331,7 @@ func setup(p_slot: int, spawn_w: Vector3, spawn_fwd: Vector3, init_speed: float,
 	_last_seen_w = spawn_w
 
 	var box_shape := BoxShape3D.new()
-	box_shape.size = Vector3(1.86, 1.35, 4.46)
+	box_shape.size = Vector3(2.0, 1.2, 4.6)
 	_collider = AnimatableBody3D.new()
 	_collider.name = "PoliceCol_%d" % p_slot
 	_collider.sync_to_physics = false
@@ -313,7 +339,7 @@ func setup(p_slot: int, spawn_w: Vector3, spawn_fwd: Vector3, init_speed: float,
 	_collider.collision_mask = 0
 	_col_shape = CollisionShape3D.new()
 	_col_shape.shape = box_shape
-	_col_shape.position = Vector3(0.0, 0.72, 0.0)
+	_col_shape.position = Vector3(0.0, 0.95, 0.0)  # bottom 0.35 m: clears the road deck, still spans rails and medians
 	_col_shape.disabled = true
 	_collider.add_child(_col_shape)
 	add_child(_collider)
@@ -328,8 +354,15 @@ func apply_origin_shift(d: Vector3) -> void:
 		_collider.global_position -= d
 
 
+## Player body: excluded from the wall test-move (player vs police stays the PLAYER_ENV_M distance push).
+func ignore_body(b: PhysicsBody3D) -> void:
+	if _collider != null and b != null:
+		_collider.add_collision_exception_with(b)
+
+
 func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float, p_edge: int, p_idx: int, heat: int, evading: bool, peers: Array[PoliceCar]) -> bool:
 	var rammed: bool = false
+	var prev_w: Vector3 = world_pos
 	var pos_xz := Vector2(world_pos.x, world_pos.z)
 	var player_xz := Vector2(player_w.x, player_w.z)
 	var dist_p: float = pos_xz.distance_to(player_xz)
@@ -418,7 +451,7 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 			if is_straight:
 				chase_v = maxf(base_v, player_speed * RUBBER_BAND_MUL)
 			else:
-				chase_v = maxf(base_v * 0.85, player_speed * 0.95)
+				chase_v = maxf(base_v * 0.9, player_speed)
 			target_v = minf(minf(chase_v, corner_v), max_v)
 		else:
 			# Match player speed + gentle correction to stay alongside / slightly ahead
@@ -429,7 +462,7 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 		if absf(heading_err) > 0.75:
 			target_v = minf(target_v, 14.0)
 
-	var accel: float = 10.5 if target_v >= speed else 18.0
+	var accel: float = 12.5 if target_v >= speed else 18.0
 	speed = move_toward(speed, target_v, accel * dt)
 	world_pos.x += fwd_xz.x * speed * dt
 	world_pos.z += fwd_xz.y * speed * dt
@@ -456,6 +489,8 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 		if player_speed >= 10.0 and (absf(speed - player_speed) >= 6.0 or player_speed >= 15.0):
 			rammed = true
 
+	_collide_walls(prev_w)
+
 	# Stuck detection (> 3 s without 4 m progress while actively chasing outside close range)
 	if not evading and dist_p > 14.0:
 		if world_pos.distance_to(_stuck_anchor) > STUCK_MOVE_M:
@@ -475,6 +510,31 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 	_update_pose_from_world(dt)
 	_set_collider(world_pos.distance_squared_to(player_w) <= COLLIDER_DIST * COLLIDER_DIST, local_xf)
 	return rammed
+
+
+## Test-move the armed collider from last tick's pose: a barrier / wall / cut hit (non-floor normal)
+## slides the cruiser along it and bleeds speed instead of letting it pass through.
+func _collide_walls(prev_w: Vector3) -> void:
+	if not _collider_on:
+		return
+	var motion := Vector3(world_pos.x - prev_w.x, 0.0, world_pos.z - prev_w.z)
+	if motion.length_squared() < 1e-6:
+		return
+	var kc: KinematicCollision3D = _collider.move_and_collide(motion, true, 0.02)
+	if kc == null or kc.get_normal().y > 0.7:
+		return  # clear, or the road deck / ground
+	var n := Vector3(kc.get_normal().x, 0.0, kc.get_normal().z)
+	if n.length_squared() < 1e-4:
+		return
+	n = n.normalized()
+	var moved: Vector3 = kc.get_travel() + kc.get_remainder().slide(n)
+	world_pos.x = prev_w.x + moved.x
+	world_pos.z = prev_w.z + moved.z
+	var f: Vector3 = world_fwd.slide(n)
+	if f.length_squared() > 1e-4:
+		world_fwd = f.normalized()
+	speed *= clampf(1.0 - absf(world_fwd.dot(n)), 0.6, 0.95)
+	wall_hits += 1
 
 
 func _repath_to(p_edge: int, p_idx: int) -> void:
@@ -564,33 +624,43 @@ func _snap_back_to_road(p_edge: int, p_idx: int) -> void:
 
 
 func _update_pose_from_world(dt: float) -> void:
-	var target_y: float = TerrainFn.base_height(world_pos.x, world_pos.z)
+	# Sit on the road spline (same as NPC traffic). Terrain height here is the hillside
+	# next to the asphalt and made the cruisers hover.
+	var target_y: float = world_pos.y
 	var up_n: Vector3 = Vector3.UP
 	var fwd_3d: Vector3 = world_fwd
 	if not RoadGraph.e_pts.is_empty():
 		var snap: Dictionary = RoadGraph.nearest_point(world_pos, 45.0)
+		if snap.is_empty() and dt > 0.0:
+			_snap_back_to_road(-1, 0)  # > 45 m off the graph: back onto the nearest road
+			snap_back_count += 1
+			snap = RoadGraph.nearest_point(world_pos, 45.0)
+		if snap.is_empty():
+			snap = GpsRoute._snap_xz(Vector2(world_pos.x, world_pos.z), 80.0)
 		if not snap.is_empty():
 			var se: int = int(snap["edge"])
 			var si: int = int(snap["i"])
-			var sp: Vector3 = snap["pos"] as Vector3
-			var horiz: float = Vector2(world_pos.x - sp.x, world_pos.z - sp.z).length()
-			if horiz <= 26.0:
-				edge = se
-				edge_idx = si
-				var pts: PackedVector3Array = RoadGraph.e_pts[se]
-				# Smooth height interpolation along the nearest road segment
-				target_y = _sample_segment_y(pts, si, world_pos)
-				var t_road: Vector3 = RoadGraph.tangent(se, si)
-				if t_road.dot(world_fwd) < 0.0:
-					t_road = -t_road
-				var horiz_fwd := Vector3(world_fwd.x, 0.0, world_fwd.z)
-				if horiz_fwd.length_squared() > 1e-4:
-					horiz_fwd = horiz_fwd.normalized()
-					fwd_3d = Vector3(horiz_fwd.x, clampf(t_road.y, -0.35, 0.35), horiz_fwd.z).normalized()
-				var rt_r: Vector3 = RoadGraph.right(se, si)
-				var u_cand: Vector3 = rt_r.cross(RoadGraph.tangent(se, si))
-				if u_cand.length_squared() > 1e-4 and u_cand.y > 0.2:
-					up_n = u_cand.normalized()
+			edge = se
+			edge_idx = si
+			var pts: PackedVector3Array = RoadGraph.e_pts[se]
+			target_y = _sample_segment_y(pts, si, world_pos)
+			var step_m: float = maxf(RoadGraph.e_step[se], 0.1)
+			var s: float = float(si) * step_m
+			var sampled: Vector3 = RoadGraph.sample(se, s)
+			if sampled.y == sampled.y:  # not NaN
+				target_y = sampled.y
+				_clamp_to_slab(se, si, sampled)
+			var t_road: Vector3 = RoadGraph.tangent(se, si)
+			if t_road.dot(world_fwd) < 0.0:
+				t_road = -t_road
+			var horiz_fwd := Vector3(world_fwd.x, 0.0, world_fwd.z)
+			if horiz_fwd.length_squared() > 1e-4:
+				horiz_fwd = horiz_fwd.normalized()
+				fwd_3d = Vector3(horiz_fwd.x, clampf(t_road.y, -0.25, 0.25), horiz_fwd.z).normalized()
+			var rt_r: Vector3 = RoadGraph.right(se, si)
+			var u_cand: Vector3 = rt_r.cross(t_road)
+			if u_cand.length_squared() > 1e-4 and u_cand.y > 0.55:
+				up_n = u_cand.normalized()
 
 	if dt > 0.0 and absf(target_y - world_pos.y) < 4.0:
 		world_pos.y = lerpf(world_pos.y, target_y, clampf(dt * 18.0, 0.0, 1.0))
@@ -603,9 +673,30 @@ func _update_pose_from_world(dt: float) -> void:
 	else:
 		right_n = right_n.normalized()
 	up_n = right_n.cross(fwd_3d).normalized()
+	if up_n.y < 0.0:
+		up_n = -up_n
+		right_n = -right_n
 	var b := Basis(right_n, up_n, -fwd_3d)
 	local_xf = Transform3D(b, Origin.to_local(world_pos))
 	global_transform = local_xf
+
+
+## Keep the cruiser on the paved slab of its nearest edge, and on its own side of an undivided highway median.
+func _clamp_to_slab(e: int, i: int, center: Vector3) -> void:
+	var rt: Vector3 = RoadGraph.right(e, i)
+	rt.y = 0.0
+	if rt.length_squared() < 1e-4:
+		return
+	rt = rt.normalized()
+	var lat: float = Vector3(world_pos.x - center.x, 0.0, world_pos.z - center.z).dot(rt)
+	var side: float = 1.0 if lat >= 0.0 else -1.0
+	var lo: float = 0.0
+	if RoadGraph.e_type[e] == RoadGraph.HIGHWAY and not RoadGraph.divided(e):
+		lo = MEDIAN_HALF_W + CAR_HALF_W
+	var hi: float = maxf(RoadGraph.side_hw(e, i, side, RoadGraph.e_width[e] * 0.5) - CAR_HALF_W, lo)
+	var shift: float = side * clampf(absf(lat), lo, hi) - lat
+	world_pos.x += rt.x * shift
+	world_pos.z += rt.z * shift
 
 
 static func _sample_segment_y(pts: PackedVector3Array, idx: int, wpos: Vector3) -> float:

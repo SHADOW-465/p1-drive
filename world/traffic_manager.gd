@@ -22,7 +22,7 @@ const TYPE_SPEEDS: PackedFloat32Array = [26.0, 19.0, 14.0, 13.0, 16.0, 15.0]
 
 var car: Node3D = null
 
-var _body_mmi: MultiMeshInstance3D
+var _body_mmis: Array[MultiMeshInstance3D] = []  ## one per TrafficMesh.car_meshes() model
 var _shadow_mmi: MultiMeshInstance3D
 var _colliders: Array[AnimatableBody3D] = []
 var _col_shapes: Array[CollisionShape3D] = []
@@ -36,6 +36,7 @@ var _speed: PackedFloat32Array = PackedFloat32Array()
 var _speed_mul: PackedFloat32Array = PackedFloat32Array()
 var _lane_off: PackedFloat32Array = PackedFloat32Array()
 var _color_idx: PackedInt32Array = PackedInt32Array()
+var _model_idx: PackedInt32Array = PackedInt32Array()  ## index into _body_mmis, re-rolled on every spawn
 var _world_pos: PackedVector3Array = PackedVector3Array()
 var _world_fwd: PackedVector3Array = PackedVector3Array()
 var _local_xf: Array[Transform3D] = []
@@ -78,24 +79,27 @@ func _init_pool() -> void:
 	_speed_mul.resize(MAX_POOL)
 	_lane_off.resize(MAX_POOL)
 	_color_idx.resize(MAX_POOL)
+	_model_idx.resize(MAX_POOL)
 	_world_pos.resize(MAX_POOL)
 	_world_fwd.resize(MAX_POOL)
 	_collider_on.resize(MAX_POOL)
 	_local_xf.resize(MAX_POOL)
 
-	var body_mm := MultiMesh.new()
-	body_mm.transform_format = MultiMesh.TRANSFORM_3D
-	body_mm.use_colors = true
-	body_mm.instance_count = MAX_POOL
-	body_mm.visible_instance_count = 0
-	body_mm.mesh = TrafficMesh.sedan_mesh()
+	for m: ArrayMesh in TrafficMesh.car_meshes():
+		var body_mm := MultiMesh.new()
+		body_mm.transform_format = MultiMesh.TRANSFORM_3D
+		body_mm.use_colors = true
+		body_mm.instance_count = MAX_POOL
+		body_mm.visible_instance_count = 0
+		body_mm.mesh = m
 
-	_body_mmi = MultiMeshInstance3D.new()
-	_body_mmi.name = "TrafficBodies"
-	_body_mmi.multimesh = body_mm
-	_body_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	_body_mmi.custom_aabb = AABB(Vector3(-2600.0, -1000.0, -2600.0), Vector3(5200.0, 2000.0, 5200.0))
-	add_child(_body_mmi)
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "TrafficBodies%d" % _body_mmis.size()
+		mmi.multimesh = body_mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		mmi.custom_aabb = AABB(Vector3(-2600.0, -1000.0, -2600.0), Vector3(5200.0, 2000.0, 5200.0))
+		add_child(mmi)
+		_body_mmis.append(mmi)
 
 	var shadow_mm := MultiMesh.new()
 	shadow_mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -113,7 +117,7 @@ func _init_pool() -> void:
 	add_child(_shadow_mmi)
 
 	var box_shape := BoxShape3D.new()
-	box_shape.size = Vector3(1.86, 1.35, 4.46)
+	box_shape.size = Vector3(2.0, 1.5, 4.6)  # Kenney bakes: 2.1 wide, 4.2-4.8 long
 
 	for i: int in MAX_POOL:
 		_active[i] = 0
@@ -124,6 +128,7 @@ func _init_pool() -> void:
 		_speed_mul[i] = 0.88 + 0.24 * (float(i % 7) / 6.0)
 		_lane_off[i] = 0.0
 		_color_idx[i] = i % TrafficMesh.COLORS.size()
+		_model_idx[i] = i % _body_mmis.size()
 		_world_pos[i] = Vector3.ZERO
 		_world_fwd[i] = Vector3.FORWARD
 		_local_xf[i] = Transform3D.IDENTITY
@@ -136,7 +141,7 @@ func _init_pool() -> void:
 		ab.collision_mask = 0
 		var cs := CollisionShape3D.new()
 		cs.shape = box_shape
-		cs.position = Vector3(0.0, 0.72, 0.0)
+		cs.position = Vector3(0.0, 0.8, 0.0)
 		cs.disabled = true
 		ab.add_child(cs)
 		add_child(ab)
@@ -204,19 +209,15 @@ func _set_collider(i: int, enabled: bool, xf: Transform3D) -> void:
 
 
 func _on_origin_shift(d: Vector3) -> void:
-	if _body_mmi == null:
+	if _body_mmis.is_empty():
 		return
-	var bmm: MultiMesh = _body_mmi.multimesh
-	var smm: MultiMesh = _shadow_mmi.multimesh
-	for v_idx: int in _vis_slots.size():
-		var slot: int = _vis_slots[v_idx]
+	for slot: int in _vis_slots:
 		var xf: Transform3D = _local_xf[slot]
 		xf.origin -= d
 		_local_xf[slot] = xf
-		bmm.set_instance_transform(v_idx, xf)
-		smm.set_instance_transform(v_idx, _shadow_xf(xf))
 		if _collider_on[slot] != 0:
 			_colliders[slot].global_position -= d
+	_sync_multimesh()
 
 
 func _physics_process(dt: float) -> void:
@@ -480,6 +481,7 @@ func _populate_slots(slots: Array[int], player_w: Vector3, player_fwd: Vector3) 
 		_dist[slot] = float(chosen.y) * RoadGraph.e_step[chosen.x]
 		_speed[slot] = _cruise_speed(chosen.x, slot) * _rng.randf_range(0.85, 1.0)
 		_color_idx[slot] = (_spawn_seq + slot) % TrafficMesh.COLORS.size()
+		_model_idx[slot] = _rng.randi_range(0, _body_mmis.size() - 1)
 		_spawn_seq += 1
 		_update_pose(slot, 0.0, true)
 		spawned_any = true
@@ -487,22 +489,27 @@ func _populate_slots(slots: Array[int], player_w: Vector3, player_fwd: Vector3) 
 
 
 func _sync_multimesh() -> void:
-	if _body_mmi == null:
+	if _body_mmis.is_empty():
 		return
-	var bmm: MultiMesh = _body_mmi.multimesh
 	var smm: MultiMesh = _shadow_mmi.multimesh
+	var per_model := PackedInt32Array()
+	per_model.resize(_body_mmis.size())
 	_vis_slots.clear()
 	var vis: int = 0
 	for i: int in _cap:
 		if _active[i] == 0:
 			continue
 		var xf: Transform3D = _local_xf[i]
-		bmm.set_instance_transform(vis, xf)
-		bmm.set_instance_color(vis, TrafficMesh.COLORS[_color_idx[i]].srgb_to_linear())
+		var mi: int = _model_idx[i]  # random car model per spawn; colour varies independently via _color_idx
+		var bmm: MultiMesh = _body_mmis[mi].multimesh
+		bmm.set_instance_transform(per_model[mi], xf)
+		bmm.set_instance_color(per_model[mi], TrafficMesh.COLORS[_color_idx[i]].srgb_to_linear())
+		per_model[mi] += 1
 		smm.set_instance_transform(vis, _shadow_xf(xf))
 		_vis_slots.append(i)
 		vis += 1
-	bmm.visible_instance_count = vis
+	for mi: int in _body_mmis.size():
+		_body_mmis[mi].multimesh.visible_instance_count = per_model[mi]
 	smm.visible_instance_count = vis
 
 

@@ -82,7 +82,7 @@ func _init_multimesh() -> void:
 	mm.use_colors = false
 	mm.instance_count = MAX_CRUISERS
 	mm.visible_instance_count = 0
-	mm.mesh = PoliceCar.cruiser_mesh()
+	mm.mesh = PoliceCar.real_mesh()
 
 	_cruiser_mmi = MultiMeshInstance3D.new()
 	_cruiser_mmi.name = "PoliceCruisers"
@@ -418,6 +418,8 @@ func _spawn_cruiser(player_w: Vector3, player_fwd: Vector3, player_speed: float,
 	var pc := PoliceCar.new()
 	add_child(pc)
 	pc.setup(_cruisers.size(), sp_w, sp_fwd, init_v, spawn_e, spawn_i)
+	if car is PhysicsBody3D:
+		pc.ignore_body(car as PhysicsBody3D)
 	if p_edge >= 0:
 		pc._repath_to(p_edge, p_idx)
 	_cruisers.append(pc)
