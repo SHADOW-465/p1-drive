@@ -83,6 +83,9 @@ func _enter_tree() -> void:
 	if def.has("wing_match"):
 		_build_aero(meshes)
 
+	if def.get("cockpit", {}).has("steer_cut"):
+		_cut_wheel(meshes, def["cockpit"]["steer_cut"])
+
 	for m: MeshInstance3D in _matching(meshes, def.get("hide_match", [])):  # e.g. the fastened seat belt across the driver's view
 		m.get_parent().remove_child(m)
 		m.queue_free()
@@ -232,6 +235,73 @@ func _build_aero(meshes: Array[MeshInstance3D]) -> void:
 		f.name = fl
 		aero.add_child(f)
 	add_child(aero)
+
+
+## Owner interiors bake the steering wheel into one cabin mesh. Cut the triangles inside a disc in front of the
+## driver (car space, tilted wheel_tilt like the cockpit mount) out into a sibling "SteerWheel" the cockpit can turn.
+## cut: {match, center, radius, depth}. A triangle moves only if all three corners are inside, so the dash keeps its edges.
+func _cut_wheel(meshes: Array[MeshInstance3D], cut: Dictionary) -> void:
+	var to_wheel: Transform3D = Transform3D(Basis(Vector3.RIGHT, -deg_to_rad(float(def["cockpit"].get("wheel_tilt", 22.0)))), _v3(cut["center"])).affine_inverse()
+	var r2: float = pow(float(cut["radius"]), 2.0)
+	var depth: float = float(cut.get("depth", 0.08))
+	for m: MeshInstance3D in _matching(meshes, cut["match"]):
+		var xf: Transform3D = to_wheel * _rel(m)
+		var keep := ArrayMesh.new()
+		var take := ArrayMesh.new()
+		for s: int in m.mesh.get_surface_count():
+			var arr: Array = m.mesh.surface_get_arrays(s)
+			for k: int in [Mesh.ARRAY_CUSTOM0, Mesh.ARRAY_CUSTOM1, Mesh.ARRAY_CUSTOM2, Mesh.ARRAY_CUSTOM3, Mesh.ARRAY_BONES, Mesh.ARRAY_WEIGHTS]:
+				arr[k] = null  # static cabin; custom channels would need their format flags
+			var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array(range(v.size()))
+			var inside := PackedByteArray()
+			inside.resize(v.size())
+			for i: int in v.size():
+				var p: Vector3 = xf * v[i]
+				inside[i] = 1 if p.x * p.x + p.y * p.y < r2 and absf(p.z) < depth else 0
+			var ki := PackedInt32Array()
+			var ti := PackedInt32Array()
+			for t: int in range(0, idx.size(), 3):
+				var tri: PackedInt32Array = idx.slice(t, t + 3)
+				if inside[tri[0]] and inside[tri[1]] and inside[tri[2]]:
+					ti.append_array(tri)
+				else:
+					ki.append_array(tri)
+			var mat: Material = m.mesh.surface_get_material(s)
+			if not ki.is_empty():
+				arr[Mesh.ARRAY_INDEX] = ki
+				keep.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+				keep.surface_set_material(keep.get_surface_count() - 1, mat)
+			if not ti.is_empty():  # only the wheel's own vertices: the cockpit pivots on this mesh's AABB centre
+				var remap := {}
+				for i: int in ti.size():
+					if not remap.has(ti[i]):
+						remap[ti[i]] = remap.size()
+					ti[i] = remap[ti[i]]
+				var sub: Array = arr.duplicate()
+				sub[Mesh.ARRAY_INDEX] = ti
+				for k: int in Mesh.ARRAY_MAX:
+					if k == Mesh.ARRAY_INDEX or sub[k] == null:
+						continue
+					var a: Variant = arr[k]
+					var stride: int = a.size() / v.size()
+					var o: Variant = a.duplicate()
+					o.resize(remap.size() * stride)
+					for old_i: int in remap:
+						for c: int in stride:
+							o[remap[old_i] * stride + c] = a[old_i * stride + c]
+					sub[k] = o
+				take.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sub)
+				take.surface_set_material(take.get_surface_count() - 1, mat)
+		if take.get_surface_count() == 0:
+			continue
+		m.mesh = keep
+		var w := MeshInstance3D.new()
+		w.name = "SteerWheel"
+		w.mesh = take
+		w.transform = m.transform
+		w.cast_shadow = m.cast_shadow
+		m.get_parent().add_child(w)
 
 
 ## Reparent keeping the car-space pose; parent sits at hub (w is not in the tree yet, so no reparent()).

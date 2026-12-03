@@ -127,7 +127,9 @@ func _adopt_model_wheel() -> void:
 	for i: int in meshes.size():
 		var b: AABB = meshes[i].transform * meshes[i].get_aabb()
 		bb = b if i == 0 else bb.merge(b)
-	_make_mount(bb.get_center(), float(_cfg.get("wheel_tilt", 22.0)))
+	# a wheel cut out of a baked cabin (steer_cut) also takes paddles/column bits: pivot on the cut disc, not the AABB
+	var axis: Vector3 = _v3(_cfg["steer_cut"]["center"]) if _cfg.has("steer_cut") else bb.get_center()
+	_make_mount(axis, float(_cfg.get("wheel_tilt", 22.0)))
 	var inv: Transform3D = _mount.transform.affine_inverse()
 	for m: MeshInstance3D in meshes:
 		var xf: Transform3D = inv * m.transform
