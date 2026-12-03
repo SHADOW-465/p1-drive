@@ -347,50 +347,103 @@ func _spawn_cruiser(player_w: Vector3, player_fwd: Vector3, player_speed: float,
 		return false
 	var min_sq: float = SPAWN_MIN * SPAWN_MIN
 	var max_sq: float = SPAWN_MAX * SPAWN_MAX
-	var tx0: int = floori((player_w.x - SPAWN_MAX) / RoadGraph.TILE)
-	var tx1: int = floori((player_w.x + SPAWN_MAX) / RoadGraph.TILE)
-	var tz0: int = floori((player_w.z - SPAWN_MAX) / RoadGraph.TILE)
-	var tz1: int = floori((player_w.z + SPAWN_MAX) / RoadGraph.TILE)
+	var player_driving: bool = player_speed > 4.0 or (car is Car and (car as Car).in_throttle > 0.25)
 
-	var ahead_cands: Array[Vector2i] = []
-	var other_cands: Array[Vector2i] = []
-	var seen: Dictionary[int, bool] = {}
+	# Priority-tiered spawn candidates: Vector3i(edge, idx, dir_sign)
+	# Tier 1: Behind on the SAME carriageway (chasing from behind in player's travel direction)
+	# Tier 2: Ahead on the SAME carriageway, rolling in the SAME direction (not oncoming!)
+	# Tier 3: Behind or alongside on a nearby aligned road
+	# Tier 4: Fallback (ahead/oncoming on another road) ONLY if nothing else exists
+	var same_behind_cands: Array[Vector3i] = []
+	var same_ahead_cands: Array[Vector3i] = []
+	var other_behind_cands: Array[Vector3i] = []
+	var fallback_cands: Array[Vector3i] = []
 
-	for tz: int in range(tz0, tz1 + 1):
-		for tx: int in range(tx0, tx1 + 1):
-			for run: Vector3i in RoadGraph.runs_in_tile(tx, tz):
-				var e: int = run.x
-				var pts: PackedVector3Array = RoadGraph.e_pts[e]
-				if pts.size() < 4:
-					continue
-				var lo: int = maxi(run.y, 1)
-				var hi: int = mini(run.z, pts.size() - 2)
-				var k: int = lo
-				while k <= hi:
-					var code: int = (e << 16) | k
-					if not seen.has(code):
-						seen[code] = true
-						var p: Vector3 = pts[k]
-						if absf(p.y - player_w.y) <= 18.0:
-							var dsq: float = p.distance_squared_to(player_w)
-							if dsq >= min_sq and dsq <= max_sq:
-								var rx: float = p.x - player_w.x
-								var rz: float = p.z - player_w.z
-								var rlen: float = sqrt(rx * rx + rz * rz)
-								if rlen > 1.0 and (rx * player_fwd.x + rz * player_fwd.z) / rlen > 0.40:
-									ahead_cands.append(Vector2i(e, k))
-								else:
-									other_cands.append(Vector2i(e, k))
-					k += 3
+	if p_edge >= 0 and p_edge < RoadGraph.e_pts.size() and RoadGraph.e_pts[p_edge].size() >= 4:
+		var pi: int = clampi(p_idx, 0, RoadGraph.e_pts[p_edge].size() - 1)
+		var p_tan: Vector3 = RoadGraph.tangent(p_edge, pi)
+		p_tan.y = 0.0
+		var p_dir: int = 1 if (p_tan.x * player_fwd.x + p_tan.z * player_fwd.z) >= 0.0 else -1
+		same_behind_cands = _walk_carriageway_cands(p_edge, pi, -p_dir, SPAWN_MIN, SPAWN_MAX, player_w, min_sq, true)
+		same_ahead_cands = _walk_carriageway_cands(p_edge, pi, p_dir, SPAWN_MIN, SPAWN_MAX, player_w, min_sq, not player_driving)
 
-	var pool: Array[Vector2i] = ahead_cands if not ahead_cands.is_empty() else other_cands
+	if same_behind_cands.is_empty() and same_ahead_cands.is_empty():
+		var tx0: int = floori((player_w.x - SPAWN_MAX) / RoadGraph.TILE)
+		var tx1: int = floori((player_w.x + SPAWN_MAX) / RoadGraph.TILE)
+		var tz0: int = floori((player_w.z - SPAWN_MAX) / RoadGraph.TILE)
+		var tz1: int = floori((player_w.z + SPAWN_MAX) / RoadGraph.TILE)
+		var seen: Dictionary[int, bool] = {}
+
+		for tz: int in range(tz0, tz1 + 1):
+			for tx: int in range(tx0, tx1 + 1):
+				for run: Vector3i in RoadGraph.runs_in_tile(tx, tz):
+					var e: int = run.x
+					var pts: PackedVector3Array = RoadGraph.e_pts[e]
+					if pts.size() < 4:
+						continue
+					var lo: int = maxi(run.y, 1)
+					var hi: int = mini(run.z, pts.size() - 2)
+					var k: int = lo
+					while k <= hi:
+						var code: int = (e << 16) | k
+						if not seen.has(code):
+							seen[code] = true
+							var p: Vector3 = pts[k]
+							if absf(p.y - player_w.y) <= 18.0:
+								var dsq: float = p.distance_squared_to(player_w)
+								if dsq >= min_sq and dsq <= max_sq:
+									var rx: float = p.x - player_w.x
+									var rz: float = p.z - player_w.z
+									var rlen: float = sqrt(rx * rx + rz * rz)
+									var tan_c: Vector3 = RoadGraph.tangent(e, k)
+									tan_c.y = 0.0
+									var tn_c: Vector3 = tan_c.normalized() if tan_c.length_squared() > 1e-4 else player_fwd
+									var along_cos: float = (rx * player_fwd.x + rz * player_fwd.z) / maxf(rlen, 1.0)
+									if along_cos <= 0.35:
+										# Behind or alongside: orient toward player / along player travel
+										var d_sign: int = 1 if (tn_c.x * (-rx) + tn_c.z * (-rz)) >= 0.0 else -1
+										other_behind_cands.append(Vector3i(e, k, d_sign))
+									else:
+										# Ahead fallback: orient along player travel when driving, else toward player
+										var d_sign: int
+										if player_driving:
+											d_sign = 1 if (tn_c.x * player_fwd.x + tn_c.z * player_fwd.z) >= 0.0 else -1
+										else:
+											d_sign = 1 if (tn_c.x * (-rx) + tn_c.z * (-rz)) >= 0.0 else -1
+										fallback_cands.append(Vector3i(e, k, d_sign))
+						k += 3
+
+	var pool: Array[Vector3i]
+	var spawned_ahead: bool = false
+	if not same_behind_cands.is_empty():
+		pool = same_behind_cands
+	elif not same_ahead_cands.is_empty():
+		pool = same_ahead_cands
+		spawned_ahead = true
+	elif not other_behind_cands.is_empty():
+		pool = other_behind_cands
+	else:
+		pool = fallback_cands
+		spawned_ahead = true
+
 	if pool.is_empty():
 		return false
 
+	# Prefer closer half of behind-carriageway candidates so cruisers enter the chase promptly
+	var pick_pool: Array[Vector3i] = pool
+	if not spawned_ahead and pool.size() > 6:
+		var near_sub: Array[Vector3i] = []
+		var near_sq: float = 95.0 * 95.0
+		for c: Vector3i in pool:
+			if RoadGraph.e_pts[c.x][c.y].distance_squared_to(player_w) <= near_sq:
+				near_sub.append(c)
+		if near_sub.size() >= 2:
+			pick_pool = near_sub
+
 	var sep_sq: float = MIN_SPAWN_SEP * MIN_SPAWN_SEP
-	var chosen := Vector2i(-1, -1)
-	for _try: int in 16:
-		var cand: Vector2i = pool[_rng.randi_range(0, pool.size() - 1)]
+	var chosen := Vector3i(-1, -1, 1)
+	for _try: int in 20:
+		var cand: Vector3i = pick_pool[_rng.randi_range(0, pick_pool.size() - 1)]
 		var cp: Vector3 = RoadGraph.e_pts[cand.x][cand.y]
 		var too_close: bool = false
 		for other: PoliceCar in _cruisers:
@@ -401,29 +454,38 @@ func _spawn_cruiser(player_w: Vector3, player_fwd: Vector3, player_speed: float,
 			chosen = cand
 			break
 	if chosen.x < 0:
-		chosen = pool[0]
+		# Try the full pool for better separation before giving up
+		for cand: Vector3i in pool:
+			var cp: Vector3 = RoadGraph.e_pts[cand.x][cand.y]
+			var too_close: bool = false
+			for other: PoliceCar in _cruisers:
+				if is_instance_valid(other) and other.world_pos.distance_squared_to(cp) < sep_sq:
+					too_close = true
+					break
+			if not too_close:
+				chosen = cand
+				break
+	if chosen.x < 0:
+		chosen = pool[pool.size() - 1]
 
 	var spawn_e: int = chosen.x
 	var spawn_i: int = chosen.y
+	var dir_sign: int = chosen.z
 	var sp_w: Vector3 = RoadGraph.e_pts[spawn_e][spawn_i]
-	var tan_v: Vector3 = RoadGraph.tangent(spawn_e, spawn_i)
+	var tan_v: Vector3 = RoadGraph.tangent(spawn_e, spawn_i) * float(dir_sign)
 	tan_v.y = 0.0
 	var sp_fwd: Vector3 = tan_v.normalized() if tan_v.length_squared() > 1e-4 else player_fwd
-	# When player is driving (or on throttle), orient ahead spawns along player travel direction so they
-	# chase in lane instead of blasting past head-on; when player is stationary, face toward the player.
-	var to_player := Vector3(player_w.x - sp_w.x, 0.0, player_w.z - sp_w.z)
-	var player_driving: bool = player_speed > 4.0 or (car is Car and (car as Car).in_throttle > 0.25)
-	var init_v: float = 18.0
-	if player_driving and (sp_w - player_w).dot(player_fwd) > 0.0:
-		if sp_fwd.dot(player_fwd) < 0.0:
-			sp_fwd = -sp_fwd
-		init_v = maxf(player_speed * 0.80, 20.0)
-	else:
-		if to_player.length_squared() > 1.0 and sp_fwd.dot(to_player) < 0.0:
-			sp_fwd = -sp_fwd
-		init_v = maxf(player_speed * 0.90, 22.0)
 
-	var dir_sign: int = 1 if sp_fwd.dot(RoadGraph.tangent(spawn_e, spawn_i)) >= 0.0 else -1
+	var h_i: int = clampi(heat - 1, 0, PoliceCar.HEAT_MAX_SPEED.size() - 1)
+	var init_v: float
+	if spawned_ahead and player_driving:
+		init_v = clampf(maxf(player_speed * 0.80, 20.0), 18.0, PoliceCar.HEAT_MAX_SPEED[h_i] * 0.75)
+	elif player_driving:
+		# Behind on same carriageway: start with chase momentum so cruiser closes in smoothly
+		init_v = clampf(maxf(player_speed * 1.15, 28.0), 24.0, PoliceCar.HEAT_MAX_SPEED[h_i] * 0.85)
+	else:
+		init_v = 24.0
+
 	var rt_v: Vector3 = RoadGraph.right(spawn_e, spawn_i)
 	rt_v.y = 0.0
 	if rt_v.length_squared() > 1e-4:
@@ -432,7 +494,8 @@ func _spawn_cruiser(player_w: Vector3, player_fwd: Vector3, player_speed: float,
 		var is_undivided_hw: bool = RoadGraph.e_type[spawn_e] == RoadGraph.HIGHWAY and not RoadGraph.divided(spawn_e)
 		var lo: float = (PoliceCar.MEDIAN_HALF_W + PoliceCar.CAR_HALF_W) if is_undivided_hw else 0.0
 		var side: float = 1.0 if raw_off >= 0.0 else -1.0
-		var slab_hi: float = RoadGraph.side_hw(spawn_e, spawn_i, side, RoadGraph.e_width[spawn_e] * 0.5) - PoliceCar.CAR_HALF_W
+		var hw: float = RoadGraph.e_width[spawn_e] * 0.5
+		var slab_hi: float = RoadGraph.side_hw(spawn_e, spawn_i, side, hw) - PoliceCar.CAR_HALF_W
 		var hi: float = maxf(minf(slab_hi, PoliceCar.MAX_LATERAL_M), lo)
 		var lane_off: float = side * clampf(absf(raw_off), lo, hi)
 		sp_w += rt_v * lane_off
@@ -450,11 +513,79 @@ func _spawn_cruiser(player_w: Vector3, player_fwd: Vector3, player_speed: float,
 				pc.ignore_body(ob)
 			if pb != null:
 				other.ignore_body(pb)
-	if p_edge >= 0:
+	if p_edge >= 0 and spawn_e != p_edge:
 		pc._repath_to(p_edge, p_idx)
 	_cruisers.append(pc)
 	_sync_multimesh()
 	return true
+
+
+## Walk along the player's carriageway (and up to 2 aligned continuation edges) in `step_dir`
+## (+1 or -1 along `start_e`) collecting spawn points in [min_d, max_d].
+## When `face_back_to_start` is true, candidate travel dir points back toward `(start_e, start_i)`
+## (behind-player chase or stationary-player intercept); otherwise it points along `step_dir` (rolling ahead).
+func _walk_carriageway_cands(start_e: int, start_i: int, step_dir: int, min_d: float, max_d: float, player_w: Vector3, min_sq: float, face_back_to_start: bool) -> Array[Vector3i]:
+	var out: Array[Vector3i] = []
+	var cur_e: int = start_e
+	var cur_i: int = start_i
+	var cur_step: int = step_dir
+	var acc: float = 0.0
+	var visited: Dictionary[int, bool] = {cur_e: true}
+
+	for _hop: int in 3:
+		var pts: PackedVector3Array = RoadGraph.e_pts[cur_e]
+		var n_pts: int = pts.size()
+		if n_pts < 4:
+			break
+		var step_m: float = maxf(RoadGraph.e_step[cur_e], 0.1)
+		var travel_dir: int = -cur_step if face_back_to_start else cur_step
+		var k: int = cur_i + cur_step
+		while k >= 1 and k <= n_pts - 2:
+			acc += step_m
+			if acc > max_d:
+				return out
+			if acc >= min_d and (k % 2 == 0):
+				var p: Vector3 = pts[k]
+				if absf(p.y - player_w.y) <= 18.0 and p.distance_squared_to(player_w) >= min_sq:
+					out.append(Vector3i(cur_e, k, travel_dir))
+			k += cur_step
+
+		# Continue onto best-aligned upstream/downstream continuation edge at end node
+		var node: int = RoadGraph.e_b[cur_e] if cur_step > 0 else RoadGraph.e_a[cur_e]
+		if node < 0 or node >= RoadGraph.node_edges.size():
+			break
+		var end_i: int = (n_pts - 1) if cur_step > 0 else 0
+		var walk_tan: Vector3 = RoadGraph.tangent(cur_e, end_i) * float(cur_step)
+		walk_tan.y = 0.0
+		if walk_tan.length_squared() < 1e-4:
+			break
+		walk_tan = walk_tan.normalized()
+
+		var best_e: int = -1
+		var best_step: int = 1
+		var best_score: float = 0.65
+		for ne: int in RoadGraph.node_edges[node]:
+			if visited.has(ne) or RoadGraph.e_pts[ne].size() < 4:
+				continue
+			var n_step: int = 1 if RoadGraph.e_a[ne] == node else -1
+			var n_start_i: int = 0 if n_step > 0 else (RoadGraph.e_pts[ne].size() - 1)
+			var n_tan: Vector3 = RoadGraph.tangent(ne, n_start_i) * float(n_step)
+			n_tan.y = 0.0
+			if n_tan.length_squared() < 1e-4:
+				continue
+			var dot_v: float = walk_tan.dot(n_tan.normalized())
+			var sc: float = dot_v + (0.20 if RoadGraph.e_type[ne] == RoadGraph.e_type[cur_e] else 0.0)
+			if dot_v > 0.65 and sc > best_score:
+				best_score = sc
+				best_e = ne
+				best_step = n_step
+		if best_e < 0:
+			break
+		visited[best_e] = true
+		cur_e = best_e
+		cur_step = best_step
+		cur_i = 0 if cur_step > 0 else (RoadGraph.e_pts[cur_e].size() - 1)
+	return out
 
 
 func _sync_multimesh() -> void:

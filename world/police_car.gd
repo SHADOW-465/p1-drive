@@ -12,12 +12,19 @@ const STUCK_TIME: float = 3.0
 const STUCK_MOVE_M: float = 4.0
 const PLAYER_ENV_LONG: float = 4.8
 const PLAYER_ENV_LAT: float = 2.45
-const PEER_SEP_M: float = 6.0
+const PEER_SEP_M: float = 5.4
 const RUBBER_BAND_MIN: float = 1.15
 const RUBBER_BAND_MAX: float = 1.48
 const CAR_HALF_W: float = 1.1  # real Bentley/600LT is ~2.1-2.2 m wide
 const MEDIAN_HALF_W: float = 0.35  # clears 0.30 m half-width New Jersey concrete barrier base
 const MAX_LATERAL_M: float = 4.0  # never leave the road spline by more than ~4 m laterally
+const MAX_LANE_DEV_M: float = 3.1  # stay < 3.5 m from lane centre during close-in / passing
+const LAT_CHANGE_RATE: float = 2.0  # m/s smooth lateral lane-change rate
+const STEER_LAT_ACCEL: float = 14.0  # m/s^2 tire lateral grip limit for steering yaw rate
+const CORNER_LAT_ACCEL: float = 9.0  # m/s^2 target cornering speed lateral acceleration
+const CORNER_BRAKE_DECEL: float = 10.5  # m/s^2 braking deceleration into corners
+const YAW_ACCEL_MAX: float = 6.0  # rad/s^2 steering rack smoothing
+const MAX_CURVATURE: float = 0.22  # 1/m mechanical turning lock (~4.5 m min radius)
 
 # Heat 1..3 pursuit cruise floor and top speed cap (m/s)
 const HEAT_BASE_SPEED: PackedFloat32Array = [32.0, 38.0, 44.0]
@@ -42,6 +49,7 @@ var stuck_timer: float = 0.0
 var snap_back_count: int = 0
 var wall_hits: int = 0
 var last_lateral_m: float = 0.0
+var last_lane_err_m: float = 0.0
 
 var _stuck_anchor: Vector3 = Vector3.ZERO
 var _route_pts: PackedVector2Array = PackedVector2Array()
@@ -54,6 +62,12 @@ var _collider_on: bool = false
 var _ignored_rids: Array[RID] = []
 var _median_edge: int = -1
 var _median_side: float = 0.0
+var _edge_s: float = 0.0
+var _edge_dir: int = 1
+var _lat_target: float = 0.0
+var _yaw_rate: float = 0.0
+var _pass_side: float = -1.0
+var _pass_side_lock: float = 0.0
 
 
 static func cruiser_mesh() -> ArrayMesh:
@@ -336,6 +350,10 @@ func setup(p_slot: int, spawn_w: Vector3, spawn_fwd: Vector3, init_speed: float,
 	stuck_timer = 0.0
 	_stuck_anchor = spawn_w
 	_last_seen_w = spawn_w
+	_yaw_rate = 0.0
+	_pass_side = -1.0 if (p_slot % 2) == 0 else 1.0
+	_pass_side_lock = 0.0
+	last_lane_err_m = 0.0
 
 	_box_shape = BoxShape3D.new()
 	_box_shape.size = Vector3(2.0, 1.2, 4.6)
@@ -356,12 +374,24 @@ func setup(p_slot: int, spawn_w: Vector3, spawn_fwd: Vector3, init_speed: float,
 	add_child(_collider)
 	_collider_on = true
 
-	var init_snap: Dictionary = _snap_road(world_pos, 45.0)
-	if not init_snap.is_empty():
-		var se: int = int(init_snap["edge"])
-		var si: int = int(init_snap["i"])
-		var sampled: Vector3 = _road_center(se, si)
-		world_pos = _clamp_to_road(world_pos, se, si, sampled)
+	if edge < 0 or edge >= RoadGraph.e_pts.size():
+		var init_snap: Dictionary = _snap_road(world_pos, 45.0)
+		if not init_snap.is_empty():
+			edge = int(init_snap["edge"])
+			edge_idx = int(init_snap["i"])
+	if edge >= 0 and edge < RoadGraph.e_pts.size():
+		edge_idx = clampi(edge_idx, 0, RoadGraph.e_pts[edge].size() - 1)
+		var proj0: Dictionary = _project_on_edge(world_pos, edge, edge_idx)
+		_edge_s = float(proj0["s"])
+		edge_idx = int(proj0["i"])
+		var t0: Vector3 = RoadGraph.tangent(edge, edge_idx)
+		t0.y = 0.0
+		_edge_dir = 1 if (t0.x * world_fwd.x + t0.z * world_fwd.z) >= 0.0 else -1
+		var bounds0: Vector2 = _lateral_bounds(edge, edge_idx, float(_edge_dir))
+		var init_lat: float = clampf(float(proj0["lat"]), bounds0.x, bounds0.y)
+		_lat_target = init_lat
+		var center0: Vector3 = proj0["center"] as Vector3
+		world_pos = _clamp_to_road(world_pos, edge, edge_idx, center0, false)
 	_sync_pose_immediate(0.0)
 
 
@@ -394,6 +424,8 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 	var pos_xz := Vector2(world_pos.x, world_pos.z)
 	var player_xz := Vector2(player_w.x, player_w.z)
 	var dist_p: float = pos_xz.distance_to(player_xz)
+	if _pass_side_lock > 0.0:
+		_pass_side_lock = maxf(_pass_side_lock - dt, 0.0)
 
 	for peer: PoliceCar in peers:
 		if peer == self or not is_instance_valid(peer):
@@ -402,86 +434,196 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 		if pb != null:
 			ignore_body(pb)
 
+	# Keep continuous arc-length state synchronized with our current road edge
+	if not RoadGraph.e_pts.is_empty():
+		if edge >= 0 and edge < RoadGraph.e_pts.size():
+			var proj_cur: Dictionary = _project_on_edge(world_pos, edge, edge_idx)
+			if float(proj_cur["dist_xz"]) <= 18.0:
+				_edge_s = float(proj_cur["s"])
+				edge_idx = int(proj_cur["i"])
+			else:
+				var resnap: Dictionary = _snap_road(world_pos, 45.0)
+				if not resnap.is_empty():
+					edge = int(resnap["edge"])
+					edge_idx = int(resnap["i"])
+					var pr2: Dictionary = _project_on_edge(world_pos, edge, edge_idx)
+					_edge_s = float(pr2["s"])
+					edge_idx = int(pr2["i"])
+					var t2: Vector3 = RoadGraph.tangent(edge, edge_idx)
+					t2.y = 0.0
+					_edge_dir = 1 if (t2.x * world_fwd.x + t2.z * world_fwd.z) >= 0.0 else -1
+		else:
+			var sn0: Dictionary = _snap_road(world_pos, 45.0)
+			if not sn0.is_empty():
+				edge = int(sn0["edge"])
+				edge_idx = int(sn0["i"])
+				var pr0: Dictionary = _project_on_edge(world_pos, edge, edge_idx)
+				_edge_s = float(pr0["s"])
+				edge_idx = int(pr0["i"])
+				var t0: Vector3 = RoadGraph.tangent(edge, edge_idx)
+				t0.y = 0.0
+				_edge_dir = 1 if (t0.x * world_fwd.x + t0.z * world_fwd.z) >= 0.0 else -1
+
 	if not evading:
 		_last_seen_w = player_w
 		repath_timer -= dt
-		if repath_timer <= 0.0 or _route_pts.size() < 2:
+		if edge != p_edge and (repath_timer <= 0.0 or _route_pts.size() < 2):
 			repath_timer = REPATH_INTERVAL
 			_repath_to(p_edge, p_idx)
+		elif edge == p_edge and repath_timer <= 0.0:
+			repath_timer = REPATH_INTERVAL
 
-	# Advance along A* route polyline
-	while _route_idx + 1 < _route_pts.size() and pos_xz.distance_to(_route_pts[_route_idx]) < 12.0:
+	# Advance along A* route polyline for junction turn decisions
+	while _route_idx + 1 < _route_pts.size() and pos_xz.distance_to(_route_pts[_route_idx]) < 14.0:
 		_route_idx += 1
+
+	# Transition smoothly to next connected edge when reaching the end node of our current edge
+	if edge >= 0 and edge < RoadGraph.e_pts.size():
+		_advance_edge_if_needed(p_edge, p_idx)
 
 	var pf_xz := Vector2(player_fwd.x, player_fwd.z)
 	pf_xz = pf_xz.normalized() if pf_xz.length_squared() > 1e-4 else Vector2(0.0, -1.0)
 	var pr_xz := Vector2(-pf_xz.y, pf_xz.x)
 	var ahead_of_player: float = (pos_xz - player_xz).dot(pf_xz)
-	var rolling_ahead: bool = not evading and player_speed > 8.0 and ahead_of_player > 12.0 and dist_p < 140.0 and dist_p >= BLEND_DIST
 
-	# Lane-staying lookahead target: always follows the road spline within safe lateral bounds
-	var look_m: float = clampf(14.0 + speed * 0.45, 14.0, 30.0)
-	var target_xz: Vector2 = _lane_target(pos_xz, look_m, player_w, pf_xz, player_speed, p_edge, p_idx, dist_p, evading, rolling_ahead)
+	var same_road: bool = (not evading) and edge >= 0 and edge == p_edge and p_edge < RoadGraph.e_pts.size()
+	var need_turnaround: bool = false
+	var p_s: float = 0.0
+	var p_lat: float = 0.0
+	var same_dir_player: bool = false
 
-	# Steering yaw toward target_xz
+	if same_road:
+		var p_proj: Dictionary = _project_on_edge(player_w, p_edge, clampi(p_idx, 0, RoadGraph.e_pts[p_edge].size() - 1))
+		p_s = float(p_proj["s"])
+		p_lat = float(p_proj["lat"])
+		var p_tan: Vector3 = RoadGraph.tangent(p_edge, int(p_proj["i"]))
+		var pt_xz := Vector2(p_tan.x, p_tan.z)
+		pt_xz = pt_xz.normalized() if pt_xz.length_squared() > 1e-4 else pf_xz
+		if player_speed < 5.0:
+			same_dir_player = true
+			if absf(p_s - _edge_s) > 2.5:
+				var want_d: int = 1 if p_s >= _edge_s else -1
+				if want_d != _edge_dir:
+					if speed < 11.0:
+						_edge_dir = want_d
+						_yaw_rate = 0.0
+					else:
+						need_turnaround = true
+		else:
+			var p_dir: int = 1 if pt_xz.dot(pf_xz) >= 0.0 else -1
+			same_dir_player = (_edge_dir == p_dir)
+			if not same_dir_player:
+				var gap_in_my_dir: float = (p_s - _edge_s) * float(_edge_dir)
+				if gap_in_my_dir < -8.0:
+					if speed < 12.0:
+						_edge_dir = p_dir
+						same_dir_player = true
+						_yaw_rate = 0.0
+					else:
+						need_turnaround = true
+	elif not evading and edge >= 0 and edge < RoadGraph.e_pts.size() and _route_pts.size() >= 2 and dist_p > 45.0:
+		# On a different road: if A* route leaves this edge opposite our current direction, slow & reverse cleanly
+		var r_dir: int = _route_edge_dir(edge, edge_idx)
+		if r_dir != 0 and r_dir != _edge_dir:
+			if speed < 12.0:
+				_edge_dir = r_dir
+				_yaw_rate = 0.0
+			else:
+				need_turnaround = true
+
+	var h_i: int = clampi(heat - 1, 0, HEAT_BASE_SPEED.size() - 1)
+	var base_v: float = HEAT_BASE_SPEED[h_i]
+	var max_v: float = HEAT_MAX_SPEED[h_i]
+	var corner_v: float = _spline_corner_speed(max_v, p_edge, p_idx)
+
+	# Lane-staying lookahead target along the road spline (never cuts across terrain or twin carriageways)
+	var look_m: float = clampf(12.0 + speed * 0.45, 12.0, 34.0)
+	var lane_res: Dictionary = _lane_target(dt, pos_xz, look_m, player_speed, p_edge, p_idx, dist_p, evading, same_road, same_dir_player, p_s, p_lat, corner_v, peers)
+	var target_xz: Vector2 = lane_res["target_xz"] as Vector2
+	var can_pass_side: bool = bool(lane_res["can_pass"])
+
+	# Smooth bicycle pure-pursuit steering with physical tire lateral-G cap & yaw-rate damping
 	var to_tgt: Vector2 = target_xz - pos_xz
 	var fwd_xz := Vector2(world_fwd.x, world_fwd.z)
 	fwd_xz = fwd_xz.normalized() if fwd_xz.length_squared() > 1e-4 else Vector2(0.0, -1.0)
 	var heading_err: float = 0.0
 	if to_tgt.length_squared() > 0.25:
-		var want_dir: Vector2 = to_tgt.normalized()
+		var dist_tgt: float = to_tgt.length()
+		var want_dir: Vector2 = to_tgt / dist_tgt
 		heading_err = fwd_xz.angle_to(want_dir)
-		var max_yaw: float = lerpf(2.8, 1.55, clampf(speed / 55.0, 0.0, 1.0))
-		var turn_step: float = clampf(heading_err, -max_yaw * dt, max_yaw * dt)
-		fwd_xz = fwd_xz.rotated(turn_step).normalized()
+		var v_steer: float = maxf(speed, 5.0)
+		var kappa: float = 2.0 * sin(heading_err) / maxf(dist_tgt, 6.0)
+		var max_yaw: float = minf(v_steer * MAX_CURVATURE, STEER_LAT_ACCEL / maxf(speed, 7.0))
+		if absf(heading_err) > 1.2 and speed < 14.0:
+			max_yaw = maxf(max_yaw, 2.2)
+		var want_yaw_rate: float = clampf(v_steer * kappa, -max_yaw, max_yaw)
+		_yaw_rate = move_toward(_yaw_rate, want_yaw_rate, YAW_ACCEL_MAX * dt)
+		fwd_xz = fwd_xz.rotated(_yaw_rate * dt).normalized()
 		world_fwd = Vector3(fwd_xz.x, 0.0, fwd_xz.y)
+	else:
+		_yaw_rate = move_toward(_yaw_rate, 0.0, YAW_ACCEL_MAX * dt)
 
-	# Target speed: curvature limit + aggressive City Racing rubber-banding while staying in lane
-	var h_i: int = clampi(heat - 1, 0, HEAT_BASE_SPEED.size() - 1)
-	var base_v: float = HEAT_BASE_SPEED[h_i]
-	var max_v: float = HEAT_MAX_SPEED[h_i]
+	# Target speed: aggressive on straights, brake smoothly for corners, pace legally from behind/alongside
 	var target_v: float = base_v
+	var rolling_ahead: bool = same_road and same_dir_player and player_speed > 8.0 and ahead_of_player > 14.0 and dist_p < 150.0 and dist_p >= BLEND_DIST
 
 	if evading:
 		var dist_last: float = pos_xz.distance_to(Vector2(_last_seen_w.x, _last_seen_w.z))
-		target_v = 8.0 if dist_last > 18.0 else 0.0
+		target_v = minf(10.0, corner_v) if dist_last > 18.0 else 0.0
+	elif need_turnaround:
+		target_v = 0.0
 	elif rolling_ahead:
-		target_v = clampf(player_speed * 0.72, 14.0, max_v * 0.75)
+		target_v = minf(clampf(player_speed * 0.72, 14.0, max_v * 0.75), corner_v)
 	else:
-		var corner_v: float = _route_corner_speed(max_v)
-		var is_straight: bool = absf(heading_err) < 0.26 and corner_v >= max_v * 0.80
-		if player_speed < 5.0 and dist_p < 36.0:
-			# Smooth braking curve to stop at ~6 m inside the < 12 m bust radius
-			target_v = minf(base_v, sqrt(maxf(2.0 * 12.0 * maxf(dist_p - 6.0, 0.0), 0.0)))
-		elif dist_p > 16.0:
-			if ahead_of_player > 16.0 and player_speed > 8.0:
-				target_v = clampf(player_speed * 0.86, 14.0, max_v)
+		var is_straight: bool = absf(heading_err) < 0.22 and corner_v >= max_v * 0.80
+		if player_speed < 5.0 and dist_p < 42.0:
+			# Smooth braking curve to stop at ~5.5 m inside the < 12 m bust radius
+			target_v = minf(minf(base_v, corner_v), sqrt(maxf(2.0 * 11.0 * maxf(dist_p - 5.5, 0.0), 0.0)))
+		elif dist_p > 18.0 or not same_road or not same_dir_player:
+			if same_road and same_dir_player and ahead_of_player > 16.0 and player_speed > 8.0:
+				target_v = minf(clampf(player_speed * 0.84, 14.0, max_v), corner_v)
 			else:
-				var rb_mul: float = lerpf(RUBBER_BAND_MIN, RUBBER_BAND_MAX, clampf((dist_p - 20.0) / 140.0, 0.0, 1.0))
-				var chase_v: float = maxf(base_v, player_speed * (rb_mul if is_straight else lerpf(1.05, rb_mul, 0.55)))
+				var rb_mul: float = lerpf(RUBBER_BAND_MIN, RUBBER_BAND_MAX, clampf((dist_p - 18.0) / 140.0, 0.0, 1.0))
+				var chase_v: float = maxf(base_v, player_speed * (rb_mul if is_straight else lerpf(1.06, rb_mul, 0.55)))
 				target_v = minf(minf(chase_v, corner_v), max_v)
 		else:
-			# Close aggressive pacing: pull ahead / alongside in adjacent lane on the road
-			var slot_lead: float = 12.0 if (slot % 3) == 0 else (4.0 if (slot % 3) == 1 else -6.0)
+			# Close aggressive pacing on the same road: chase from behind, or pull alongside only when a lane is clear
+			var slot_lead: float
+			if can_pass_side:
+				slot_lead = 8.0 if (slot % 3) == 0 else (-6.0 if (slot % 3) == 1 else -14.0)
+			else:
+				slot_lead = -8.0 - float(slot % 3) * 8.0
 			var along_err: float = slot_lead - ahead_of_player
-			var rb_cap: float = minf(max_v, maxf(base_v, player_speed * 1.28))
-			target_v = clampf(player_speed + along_err * 0.85, 8.0, rb_cap)
+			var rb_cap: float = minf(minf(max_v, corner_v), maxf(base_v, player_speed * 1.28))
+			target_v = clampf(player_speed + along_err * 0.75, 8.0, rb_cap)
 
 		if absf(heading_err) > 0.75:
-			target_v = minf(target_v, 14.0)
+			target_v = minf(target_v, 13.0)
 
-	var accel: float = 20.0 if target_v >= speed else 22.0
+	# Longitudinal spacing behind peer cruisers in the same lane (prevents side-to-side peer ping-pong)
+	if edge >= 0 and edge < RoadGraph.e_pts.size():
+		for peer: PoliceCar in peers:
+			if peer == self or not is_instance_valid(peer) or peer.edge != edge:
+				continue
+			var gap_s: float = (peer._edge_s - _edge_s) * float(_edge_dir)
+			if gap_s > 0.0 and gap_s < 15.0:
+				var peer_lat_diff: float = absf(peer._lat_target - _lat_target)
+				if peer_lat_diff < 2.4:
+					var safe_v: float = peer.speed * clampf((gap_s - 6.0) / 9.0, 0.0, 1.0)
+					target_v = minf(target_v, safe_v)
+
+	var accel: float = 20.0 if target_v >= speed else 24.0
 	speed = move_toward(speed, target_v, accel * dt)
 	var desired_w := Vector3(world_pos.x + fwd_xz.x * speed * dt, world_pos.y, world_pos.z + fwd_xz.y * speed * dt)
 
-	# Gentle separation from peer cruisers
+	# Gentle dt-capped separation from overlapping peer cruisers (no high-frequency sideways kick)
 	for peer: PoliceCar in peers:
 		if peer == self or not is_instance_valid(peer):
 			continue
 		var sep := Vector2(desired_w.x - peer.world_pos.x, desired_w.z - peer.world_pos.z)
 		var sd: float = sep.length()
 		if sd < PEER_SEP_M and sd > 0.01:
-			var push: float = (PEER_SEP_M - sd) * 0.35
+			var push: float = minf((PEER_SEP_M - sd) * 4.5 * dt, 0.22)
 			var sdir: Vector2 = sep / sd
 			desired_w.x += sdir.x * push
 			desired_w.z += sdir.y * push
@@ -513,6 +655,13 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 	# Real 3D physics wall/barrier sweep via CharacterBody3D move_and_slide() + thin-sheet ray guard
 	_collide_and_move(prev_w, prev_fwd, prev_xf, desired_w, next_y, road_info)
 
+	# Keep _edge_s aligned with post-collision world_pos
+	if edge >= 0 and edge < RoadGraph.e_pts.size():
+		var post_proj: Dictionary = _project_on_edge(world_pos, edge, edge_idx)
+		if float(post_proj["dist_xz"]) <= 18.0:
+			_edge_s = float(post_proj["s"])
+			edge_idx = int(post_proj["i"])
+
 	# Stuck detection (> 3 s without 4 m progress while actively chasing outside close range)
 	if not evading and dist_p > 14.0:
 		if world_pos.distance_to(_stuck_anchor) > STUCK_MOVE_M:
@@ -532,94 +681,338 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 	return rammed
 
 
-## Construct a lane-staying steering target along the road spline (never cuts across medians, rails, or > 4 m laterally).
-func _lane_target(pos_xz: Vector2, look_m: float, player_w: Vector3, pf_xz: Vector2, player_speed: float, p_edge: int, p_idx: int, dist_p: float, evading: bool, rolling_ahead: bool) -> Vector2:
-	var road_tgt: Vector2
-	var close_moving: bool = not evading and player_speed > 5.0 and dist_p < BLEND_DIST
-	if close_moving and p_edge >= 0 and p_edge < RoadGraph.e_pts.size():
-		# Continue looking down the player's road spline past the player so cruisers can pull alongside/ahead smoothly
-		var p_tan: Vector3 = RoadGraph.tangent(p_edge, clampi(p_idx, 0, RoadGraph.e_pts[p_edge].size() - 1))
-		var p_dir: float = 1.0 if (p_tan.x * pf_xz.x + p_tan.z * pf_xz.y) >= 0.0 else -1.0
-		var step_m: float = maxf(RoadGraph.e_step[p_edge], 0.1)
-		var base_s: float = float(edge_idx if edge == p_edge else p_idx) * step_m
-		var ahead_s: float = clampf(base_s + p_dir * look_m, 0.0, RoadGraph.edge_length(p_edge))
-		var sp_ahead: Vector3 = RoadGraph.sample(p_edge, ahead_s)
-		if Vector2(sp_ahead.x, sp_ahead.z).distance_to(pos_xz) >= 6.0:
-			road_tgt = Vector2(sp_ahead.x, sp_ahead.z)
-		else:
-			road_tgt = pos_xz + pf_xz * look_m
-	elif rolling_ahead and edge >= 0 and edge < RoadGraph.e_pts.size():
-		var road_dir: Vector3 = RoadGraph.tangent(edge, clampi(edge_idx, 0, RoadGraph.e_pts[edge].size() - 1))
-		var rd_xz := Vector2(road_dir.x, road_dir.z)
-		rd_xz = rd_xz.normalized() if rd_xz.length_squared() > 1e-4 else pf_xz
-		if rd_xz.dot(pf_xz) < 0.0:
-			rd_xz = -rd_xz
-		road_tgt = pos_xz + rd_xz * look_m
-	else:
-		road_tgt = _route_lookahead(pos_xz, look_m)
+## Construct a smooth lane-staying steering target along the road spline.
+## Follows RoadGraph.lane_offset() by default; only closes in laterally when on the SAME road
+## within BLEND_DIST (45 m) AND a clear lane exists, staying < 3.5 m from lane centre.
+func _lane_target(dt: float, pos_xz: Vector2, look_m: float, player_speed: float, p_edge: int, p_idx: int, dist_p: float, evading: bool, same_road: bool, same_dir_player: bool, p_s: float, p_lat: float, corner_v: float, peers: Array[PoliceCar]) -> Dictionary:
+	if RoadGraph.e_pts.is_empty() or edge < 0 or edge >= RoadGraph.e_pts.size():
+		var fallback_tgt: Vector2 = _route_lookahead(pos_xz, look_m)
+		return {"target_xz": fallback_tgt, "can_pass": false}
 
-	if RoadGraph.e_pts.is_empty():
-		return road_tgt
-
-	var tgt_w := Vector3(road_tgt.x, world_pos.y, road_tgt.y)
-	var snap: Dictionary = _snap_road(tgt_w, 45.0)
-	if snap.is_empty():
-		return road_tgt
-
-	var se: int = int(snap["edge"])
-	var si: int = int(snap["i"])
-	var center: Vector3 = _road_center(se, si)
-	var tan_v: Vector3 = RoadGraph.tangent(se, si)
-	tan_v.y = 0.0
-	var rt_v: Vector3 = RoadGraph.right(se, si)
-	rt_v.y = 0.0
-	if tan_v.length_squared() < 1e-4 or rt_v.length_squared() < 1e-4:
-		return road_tgt
-	tan_v = tan_v.normalized()
-	rt_v = rt_v.normalized()
-	var rt_xz := Vector2(rt_v.x, rt_v.z)
+	var look: Dictionary = _sample_ahead(look_m, p_edge, p_idx)
+	var se: int = int(look["edge"])
+	var si: int = int(look["i"])
+	var look_dir: int = int(look["dir"])
+	var center: Vector3 = look["center"] as Vector3
+	var rt_v: Vector3 = look["rt"] as Vector3
 	var center_xz := Vector2(center.x, center.z)
+	var rt_xz := Vector2(rt_v.x, rt_v.z)
 
-	var travel_xz: Vector2 = road_tgt - pos_xz
-	if travel_xz.length_squared() < 0.25:
-		travel_xz = Vector2(world_fwd.x, world_fwd.z)
-	var dir_sign: int = 1 if (travel_xz.x * tan_v.x + travel_xz.y * tan_v.z) >= 0.0 else -1
-	var bounds: Vector2 = _lateral_bounds(se, si, float(dir_sign))
+	var bounds: Vector2 = _lateral_bounds(se, si, float(look_dir))
 	var lat_min: float = bounds.x
 	var lat_max: float = bounds.y
-
-	var default_lat: float = clampf(float(dir_sign) * RoadGraph.lane_offset(se, si, dir_sign), lat_min, lat_max)
+	var default_lat: float = _default_lane_lat(se, si, look_dir, bounds)
 	var want_lat: float = default_lat
+	var can_pass: bool = false
 
-	if not evading and dist_p < BLEND_DIST:
-		var blend: float = clampf(1.0 - dist_p / BLEND_DIST, 0.0, 1.0)
-		var p_lat: float = (player_w.x - center.x) * rt_v.x + (player_w.z - center.z) * rt_v.z
-		if player_speed > 5.0:
-			var intercept_lat: float = p_lat
-			var side_off: float = 3.2
-			match slot % 3:
-				0:
-					if p_lat - side_off >= lat_min:
-						intercept_lat = p_lat - side_off
+	if same_road and same_dir_player and not evading and dist_p < BLEND_DIST:
+		var is_undivided_hw: bool = RoadGraph.e_type[se] == RoadGraph.HIGHWAY and not RoadGraph.divided(se)
+		var player_on_carriageway: bool = (p_lat >= lat_min - 0.8 and p_lat <= lat_max + 0.8) and (not is_undivided_hw or (p_lat * default_lat > 0.0))
+		if player_on_carriageway:
+			var blend: float = clampf(1.0 - dist_p / BLEND_DIST, 0.0, 1.0)
+			var lane_lo: float = maxf(lat_min, default_lat - MAX_LANE_DEV_M)
+			var lane_hi: float = minf(lat_max, default_lat + MAX_LANE_DEV_M)
+			if lane_lo > lane_hi:
+				lane_lo = default_lat
+				lane_hi = default_lat
+			if player_speed > 5.0:
+				var s_gap: float = (p_s - _edge_s) * float(_edge_dir)
+				var corner_ok: bool = corner_v > 22.0
+				if s_gap <= 18.0 and corner_ok:
+					# Check if adjacent lane on preferred side is clear (with hysteresis to prevent flip-flopping)
+					var pass_off: float = 2.85
+					var pref_lat: float = p_lat + _pass_side * pass_off
+					var alt_lat: float = p_lat - _pass_side * pass_off
+					var pref_ok: bool = pref_lat >= lane_lo + 0.1 and pref_lat <= lane_hi - 0.1 and _is_lane_clear_of_peers(pref_lat, peers)
+					var alt_ok: bool = alt_lat >= lane_lo + 0.1 and alt_lat <= lane_hi - 0.1 and _is_lane_clear_of_peers(alt_lat, peers)
+					if not pref_ok and alt_ok and _pass_side_lock <= 0.0:
+						_pass_side = -_pass_side
+						_pass_side_lock = 3.0
+						pref_lat = alt_lat
+						pref_ok = true
+					if pref_ok:
+						can_pass = true
+						want_lat = clampf(lerpf(default_lat, pref_lat, blend), lane_lo, lane_hi)
 					else:
-						intercept_lat = p_lat + side_off
-				1:
-					if p_lat + side_off <= lat_max:
-						intercept_lat = p_lat + side_off
-					else:
-						intercept_lat = p_lat - side_off
-				_:
-					intercept_lat = p_lat
-			intercept_lat = clampf(intercept_lat, lat_min, lat_max)
-			want_lat = clampf(lerpf(default_lat, intercept_lat, blend), lat_min, lat_max)
-		else:
-			# Stationary player: approach cleanly along the road spline inside the bust radius
-			want_lat = clampf(lerpf(default_lat, clampf(p_lat, lat_min, lat_max), blend), lat_min, lat_max)
-			if dist_p < 22.0:
-				var p_clamped: Vector3 = _clamp_to_road(player_w, se, si, center)
-				return Vector2(p_clamped.x, p_clamped.z)
+						# Single-lane / tight road: stay legally in lane behind player
+						want_lat = clampf(lerpf(default_lat, clampf(p_lat, lane_lo, lane_hi), blend * 0.45), lane_lo, lane_hi)
+				else:
+					# Still chasing from behind (> 18 m back) or in a tight corner: hold lane cleanly
+					want_lat = clampf(lerpf(default_lat, clampf(p_lat, lane_lo, lane_hi), blend * 0.30), lane_lo, lane_hi)
+			else:
+				# Stationary player: glide smoothly into player's lane on the spline to stop inside bust radius
+				want_lat = clampf(lerpf(default_lat, clampf(p_lat, lane_lo, lane_hi), blend), lane_lo, lane_hi)
 
-	return center_xz + rt_xz * want_lat
+	_lat_target = move_toward(_lat_target, want_lat, LAT_CHANGE_RATE * dt)
+	_lat_target = clampf(_lat_target, lat_min, lat_max)
+	return {"target_xz": center_xz + rt_xz * _lat_target, "can_pass": can_pass}
+
+
+func _is_lane_clear_of_peers(cand_lat: float, peers: Array[PoliceCar]) -> bool:
+	for peer: PoliceCar in peers:
+		if peer == self or not is_instance_valid(peer) or peer.edge != edge:
+			continue
+		if absf(peer._edge_s - _edge_s) < 11.0 and absf(peer._lat_target - cand_lat) < 2.2:
+			return false
+	return true
+
+
+func _default_lane_lat(e: int, i: int, dir_sign: int, bounds: Vector2) -> float:
+	return clampf(float(dir_sign) * RoadGraph.lane_offset(e, i, dir_sign), bounds.x, bounds.y)
+
+
+## Continuous local projection onto edge `e` near `hint_i` (prevents discrete 4 m sawtooth & twin-edge hopping).
+func _project_on_edge(wpos: Vector3, e: int, hint_i: int) -> Dictionary:
+	var pts: PackedVector3Array = RoadGraph.e_pts[e]
+	var n_pts: int = pts.size()
+	if n_pts == 0:
+		return {"i": 0, "s": 0.0, "center": wpos, "lat": 0.0, "dist_xz": 1e9}
+	var step_m: float = maxf(RoadGraph.e_step[e], 0.1)
+	if n_pts == 1:
+		return {"i": 0, "s": 0.0, "center": pts[0], "lat": 0.0, "dist_xz": Vector2(wpos.x - pts[0].x, wpos.z - pts[0].z).length()}
+
+	var lo: int = clampi(hint_i - 14, 0, n_pts - 2)
+	var hi: int = clampi(hint_i + 14, 0, n_pts - 2)
+	var w2 := Vector2(wpos.x, wpos.z)
+	var best_d2: float = 1e18
+	var best_i: int = clampi(hint_i, 0, n_pts - 2)
+	var best_t: float = 0.0
+	for k: int in range(lo, hi + 1):
+		var a2 := Vector2(pts[k].x, pts[k].z)
+		var b2 := Vector2(pts[k + 1].x, pts[k + 1].z)
+		var ab: Vector2 = b2 - a2
+		var l2: float = ab.length_squared()
+		var t: float = clampf((w2 - a2).dot(ab) / l2, 0.0, 1.0) if l2 > 1e-6 else 0.0
+		var proj: Vector2 = a2 + ab * t
+		var d2: float = w2.distance_squared_to(proj)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_i = k
+			best_t = t
+
+	# If outside local window, search full edge once
+	if best_d2 > 225.0:
+		for k: int in n_pts - 1:
+			var a2 := Vector2(pts[k].x, pts[k].z)
+			var b2 := Vector2(pts[k + 1].x, pts[k + 1].z)
+			var ab: Vector2 = b2 - a2
+			var l2: float = ab.length_squared()
+			var t: float = clampf((w2 - a2).dot(ab) / l2, 0.0, 1.0) if l2 > 1e-6 else 0.0
+			var proj: Vector2 = a2 + ab * t
+			var d2: float = w2.distance_squared_to(proj)
+			if d2 < best_d2:
+				best_d2 = d2
+				best_i = k
+				best_t = t
+
+	var center: Vector3 = pts[best_i].lerp(pts[best_i + 1], best_t)
+	var s_val: float = (float(best_i) + best_t) * step_m
+	var near_i: int = clampi(roundi(float(best_i) + best_t), 0, n_pts - 1)
+	var rt: Vector3 = RoadGraph.right(e, near_i)
+	rt.y = 0.0
+	var lat: float = 0.0
+	if rt.length_squared() > 1e-4:
+		lat = Vector3(wpos.x - center.x, 0.0, wpos.z - center.z).dot(rt.normalized())
+	return {"i": near_i, "s": s_val, "center": center, "lat": lat, "dist_xz": sqrt(best_d2)}
+
+
+## Advance `edge` onto the next connected edge when reaching an end node.
+func _advance_edge_if_needed(p_edge: int, p_idx: int) -> void:
+	var edge_len: float = RoadGraph.edge_length(edge)
+	var rem: float = (edge_len - _edge_s) if _edge_dir > 0 else _edge_s
+	if rem > 3.5:
+		return
+	var nxt: Vector2i = _choose_next_edge(edge, _edge_dir, p_edge, p_idx)
+	if nxt.x >= 0:
+		edge = nxt.x
+		_edge_dir = nxt.y
+		_median_edge = -1
+		_median_side = 0.0
+		edge_idx = 0 if _edge_dir > 0 else RoadGraph.e_pts[edge].size() - 1
+		var pr: Dictionary = _project_on_edge(world_pos, edge, edge_idx)
+		_edge_s = float(pr["s"])
+		edge_idx = int(pr["i"])
+		var bnd: Vector2 = _lateral_bounds(edge, edge_idx, float(_edge_dir))
+		_lat_target = clampf(float(pr["lat"]), bnd.x, bnd.y)
+	else:
+		# Dead end: reverse cleanly along current edge
+		_edge_dir = -_edge_dir
+		_yaw_rate = 0.0
+
+
+## Pick the outgoing (next_edge, next_dir) at the upcoming end node of (cur_e, cur_dir).
+func _choose_next_edge(cur_e: int, cur_dir: int, p_edge: int, _p_idx: int) -> Vector2i:
+	var node: int = RoadGraph.e_b[cur_e] if cur_dir > 0 else RoadGraph.e_a[cur_e]
+	if node < 0 or node >= RoadGraph.node_edges.size():
+		return Vector2i(-1, 1)
+	var inc: PackedInt32Array = RoadGraph.node_edges[node]
+	if inc.size() <= 1:
+		return Vector2i(-1, 1)
+
+	# 1. If the player's edge leaves this node directly, take it immediately
+	for ne: int in inc:
+		if ne == cur_e:
+			continue
+		if ne == p_edge:
+			var nd: int = 1 if RoadGraph.e_a[ne] == node else -1
+			return Vector2i(ne, nd)
+
+	# 2. Match against A* route polyline if present
+	if _route_pts.size() >= 2:
+		var best_e: int = -1
+		var best_d: int = 1
+		var best_dist2: float = 144.0  # 12 m match threshold
+		for ne: int in inc:
+			if ne == cur_e or RoadGraph.e_pts[ne].size() < 2:
+				continue
+			var nd: int = 1 if RoadGraph.e_a[ne] == node else -1
+			var probe_s: float = minf(16.0, RoadGraph.edge_length(ne) * 0.5)
+			var probe_pos: Vector3 = RoadGraph.sample(ne, probe_s if nd > 0 else (RoadGraph.edge_length(ne) - probe_s))
+			var probe_xz := Vector2(probe_pos.x, probe_pos.z)
+			var d2_min: float = 1e18
+			var start_k: int = maxi(_route_idx - 1, 0)
+			for k: int in range(start_k, _route_pts.size() - 1):
+				var a: Vector2 = _route_pts[k]
+				var b: Vector2 = _route_pts[k + 1]
+				var ab: Vector2 = b - a
+				var l2: float = ab.length_squared()
+				var t: float = clampf((probe_xz - a).dot(ab) / l2, 0.0, 1.0) if l2 > 1e-4 else 0.0
+				var d2: float = probe_xz.distance_squared_to(a + ab * t)
+				if d2 < d2_min:
+					d2_min = d2
+			if d2_min < best_dist2:
+				best_dist2 = d2_min
+				best_e = ne
+				best_d = nd
+		if best_e >= 0:
+			return Vector2i(best_e, best_d)
+
+	# 3. Fallback: straightest continuation, preferring same road class
+	var cur_end_i: int = (RoadGraph.e_pts[cur_e].size() - 1) if cur_dir > 0 else 0
+	var in_tan: Vector3 = RoadGraph.tangent(cur_e, cur_end_i) * float(cur_dir)
+	in_tan.y = 0.0
+	var in_xz := Vector2(in_tan.x, in_tan.z)
+	in_xz = in_xz.normalized() if in_xz.length_squared() > 1e-4 else Vector2(world_fwd.x, world_fwd.z).normalized()
+
+	var fb_e: int = -1
+	var fb_d: int = 1
+	var fb_score: float = -1e9
+	for ne: int in inc:
+		if ne == cur_e or RoadGraph.e_pts[ne].size() < 2:
+			continue
+		var nd: int = 1 if RoadGraph.e_a[ne] == node else -1
+		var start_i: int = 0 if nd > 0 else (RoadGraph.e_pts[ne].size() - 1)
+		var out_tan: Vector3 = RoadGraph.tangent(ne, start_i) * float(nd)
+		out_tan.y = 0.0
+		var out_xz := Vector2(out_tan.x, out_tan.z)
+		if out_xz.length_squared() < 1e-4:
+			continue
+		out_xz = out_xz.normalized()
+		var sc: float = in_xz.dot(out_xz) + (0.25 if RoadGraph.e_type[ne] == RoadGraph.e_type[cur_e] else 0.0)
+		if sc > fb_score:
+			fb_score = sc
+			fb_e = ne
+			fb_d = nd
+	return Vector2i(fb_e, fb_d)
+
+
+## Sample a point `dist_m` ahead along our current edge (chaining across junctions up to 2 hops).
+func _sample_ahead(dist_m: float, p_edge: int, p_idx: int) -> Dictionary:
+	var cur_e: int = edge
+	var cur_dir: int = _edge_dir
+	var cur_s: float = _edge_s
+	var left: float = dist_m
+	for _hop: int in 3:
+		var elen: float = RoadGraph.edge_length(cur_e)
+		var avail: float = (elen - cur_s) if cur_dir > 0 else cur_s
+		if left <= avail or elen < 0.1:
+			var s_tgt: float = clampf(cur_s + float(cur_dir) * left, 0.0, elen)
+			var step_m: float = maxf(RoadGraph.e_step[cur_e], 0.1)
+			var i_tgt: int = clampi(roundi(s_tgt / step_m), 0, RoadGraph.e_pts[cur_e].size() - 1)
+			var c: Vector3 = RoadGraph.sample(cur_e, s_tgt)
+			var t_v: Vector3 = RoadGraph.tangent(cur_e, i_tgt)
+			t_v.y = 0.0
+			t_v = t_v.normalized() if t_v.length_squared() > 1e-4 else Vector3.FORWARD
+			var r_v: Vector3 = RoadGraph.right(cur_e, i_tgt)
+			r_v.y = 0.0
+			r_v = r_v.normalized() if r_v.length_squared() > 1e-4 else Vector3.RIGHT
+			return {"edge": cur_e, "i": i_tgt, "s": s_tgt, "dir": cur_dir, "center": c, "tan": t_v, "rt": r_v}
+		left -= avail
+		var nxt: Vector2i = _choose_next_edge(cur_e, cur_dir, p_edge, p_idx)
+		if nxt.x < 0:
+			var s_end: float = elen if cur_dir > 0 else 0.0
+			var i_end: int = (RoadGraph.e_pts[cur_e].size() - 1) if cur_dir > 0 else 0
+			var c_e: Vector3 = RoadGraph.sample(cur_e, s_end)
+			var t_e: Vector3 = RoadGraph.tangent(cur_e, i_end)
+			t_e.y = 0.0
+			t_e = t_e.normalized() if t_e.length_squared() > 1e-4 else Vector3.FORWARD
+			var r_e: Vector3 = RoadGraph.right(cur_e, i_end)
+			r_e.y = 0.0
+			r_e = r_e.normalized() if r_e.length_squared() > 1e-4 else Vector3.RIGHT
+			return {"edge": cur_e, "i": i_end, "s": s_end, "dir": cur_dir, "center": c_e, "tan": t_e, "rt": r_e}
+		cur_e = nxt.x
+		cur_dir = nxt.y
+		cur_s = 0.0 if cur_dir > 0 else RoadGraph.edge_length(cur_e)
+	var i_f: int = clampi(edge_idx, 0, RoadGraph.e_pts[edge].size() - 1)
+	var r_f: Vector3 = RoadGraph.right(edge, i_f)
+	r_f.y = 0.0
+	return {"edge": edge, "i": i_f, "s": _edge_s, "dir": _edge_dir, "center": RoadGraph.sample(edge, _edge_s), "tan": RoadGraph.tangent(edge, i_f), "rt": r_f.normalized() if r_f.length_squared() > 1e-4 else Vector3.RIGHT}
+
+
+## Determine which direction (+1 or -1) along `cur_e` the A* route heads from `cur_i`, or 0 if unclear.
+func _route_edge_dir(cur_e: int, cur_i: int) -> int:
+	if _route_pts.size() < 2 or _route_idx >= _route_pts.size():
+		return 0
+	var pos_xz := Vector2(world_pos.x, world_pos.z)
+	var ref_pt: Vector2 = _route_pts[_route_pts.size() - 1]
+	for k: int in range(_route_idx, _route_pts.size()):
+		if pos_xz.distance_to(_route_pts[k]) >= 14.0:
+			ref_pt = _route_pts[k]
+			break
+	var to_ref: Vector2 = ref_pt - pos_xz
+	if to_ref.length_squared() < 25.0:
+		return 0
+	var tan_v: Vector3 = RoadGraph.tangent(cur_e, clampi(cur_i, 0, RoadGraph.e_pts[cur_e].size() - 1))
+	var tan_xz := Vector2(tan_v.x, tan_v.z)
+	if tan_xz.length_squared() < 1e-4:
+		return 0
+	var d: float = to_ref.normalized().dot(tan_xz.normalized())
+	if d > 0.45:
+		return 1
+	if d < -0.45:
+		return -1
+	return 0
+
+
+## Corner braking speed profile computed directly along the upcoming road spline (up to 126 m ahead).
+func _spline_corner_speed(max_v: float, p_edge: int, p_idx: int) -> float:
+	if RoadGraph.e_pts.is_empty() or edge < 0 or edge >= RoadGraph.e_pts.size():
+		return _route_corner_speed(max_v)
+	var v_cap: float = max_v
+	const DS: float = 14.0
+	var c0: Vector3 = RoadGraph.sample(edge, _edge_s)
+	var p_prev := Vector2(c0.x, c0.z)
+	var prev_seg := Vector2.ZERO
+	var has_prev_seg: bool = false
+	for step_k: int in range(1, 10):
+		var dist_ahead: float = float(step_k) * DS
+		var smp: Dictionary = _sample_ahead(dist_ahead, p_edge, p_idx)
+		var c: Vector3 = smp["center"] as Vector3
+		var p_cur := Vector2(c.x, c.z)
+		var seg: Vector2 = p_cur - p_prev
+		var slen: float = seg.length()
+		if slen > 2.0:
+			if has_prev_seg:
+				var ang: float = absf(prev_seg.angle_to(seg))
+				if ang > 0.06:
+					var rad: float = maxf(DS / ang, 11.0)
+					var s_brake: float = maxf(dist_ahead - DS - 6.0, 0.0)
+					var v_turn: float = sqrt(CORNER_LAT_ACCEL * rad + 2.0 * CORNER_BRAKE_DECEL * s_brake)
+					v_cap = minf(v_cap, maxf(v_turn, 12.0))
+			prev_seg = seg
+			has_prev_seg = true
+		p_prev = p_cur
+	return v_cap
 
 
 ## Returns [lat_min, lat_max] along RoadGraph.right(e, i) keeping the cruiser on pavement,
@@ -716,12 +1109,13 @@ func _collide_and_move(prev_w: Vector3, prev_fwd: Vector3, prev_xf: Transform3D,
 	if not RoadGraph.e_pts.is_empty():
 		var se: int = int(road_info.get("edge", -1))
 		var si: int = int(road_info.get("i", 0))
-		if se >= 0:
-			var c: Vector3 = _road_center(se, si)
-			var rt: Vector3 = RoadGraph.right(se, si)
-			rt.y = 0.0
-			if rt.length_squared() > 1e-4:
-				last_lateral_m = absf(Vector3(world_pos.x - c.x, 0.0, world_pos.z - c.z).dot(rt.normalized()))
+		if se >= 0 and se < RoadGraph.e_pts.size():
+			var pr: Dictionary = _project_on_edge(world_pos, se, si)
+			var lat_now: float = float(pr["lat"])
+			var bnd_now: Vector2 = _lateral_bounds(se, int(pr["i"]), float(_edge_dir))
+			var lane_c_now: float = _default_lane_lat(se, int(pr["i"]), _edge_dir, bnd_now)
+			last_lateral_m = absf(lat_now)
+			last_lane_err_m = absf(lat_now - lane_c_now)
 
 	_apply_pose(road_info, prev_xf, prev_fwd, true)
 
@@ -786,14 +1180,20 @@ func _pose_basis(fwd_in: Vector3, up_in: Vector3, t_road: Vector3) -> Basis:
 func _repath_to(p_edge: int, p_idx: int) -> void:
 	if RoadGraph.e_pts.is_empty() or p_edge < 0:
 		return
-	var snap: Dictionary = RoadGraph.nearest_point(world_pos, 80.0)
-	if snap.is_empty():
-		snap = GpsRoute._snap_xz(Vector2(world_pos.x, world_pos.z), 250.0)
-	if snap.is_empty():
-		return
-	edge = int(snap["edge"])
-	edge_idx = int(snap["i"])
-	var solved: Dictionary = GpsRoute._solve(edge, edge_idx, p_edge, p_idx)
+	var start_e: int = edge
+	var start_i: int = edge_idx
+	if start_e < 0 or start_e >= RoadGraph.e_pts.size():
+		var snap: Dictionary = RoadGraph.nearest_point(world_pos, 80.0)
+		if snap.is_empty():
+			snap = GpsRoute._snap_xz(Vector2(world_pos.x, world_pos.z), 250.0)
+		if snap.is_empty():
+			return
+		start_e = int(snap["edge"])
+		start_i = int(snap["i"])
+		edge = start_e
+		edge_idx = start_i
+		_edge_s = float(start_i) * maxf(RoadGraph.e_step[start_e], 0.1)
+	var solved: Dictionary = GpsRoute._solve(start_e, clampi(start_i, 0, RoadGraph.e_pts[start_e].size() - 1), p_edge, p_idx)
 	if bool(solved.get("ok", false)):
 		_route_pts = solved["pts"] as PackedVector2Array
 		_route_idx = 0
@@ -856,6 +1256,7 @@ func _snap_back_to_road(p_edge: int, p_idx: int) -> void:
 		return
 	edge = int(snap["edge"])
 	edge_idx = int(snap["i"])
+	_edge_s = float(edge_idx) * maxf(RoadGraph.e_step[edge], 0.1)
 	var center: Vector3 = snap["pos"] as Vector3
 	var tan_v: Vector3 = RoadGraph.tangent(edge, edge_idx)
 	tan_v.y = 0.0
@@ -865,12 +1266,15 @@ func _snap_back_to_road(p_edge: int, p_idx: int) -> void:
 			tn = -tn
 		world_fwd = tn
 	var dir_sign: int = 1 if world_fwd.dot(RoadGraph.tangent(edge, edge_idx)) >= 0.0 else -1
+	_edge_dir = dir_sign
+	_yaw_rate = 0.0
 	var rt: Vector3 = RoadGraph.right(edge, edge_idx)
 	rt.y = 0.0
 	if rt.length_squared() > 1e-4:
 		rt = rt.normalized()
 		var bounds: Vector2 = _lateral_bounds(edge, edge_idx, float(dir_sign))
-		var lat: float = clampf(float(dir_sign) * RoadGraph.lane_offset(edge, edge_idx, dir_sign), bounds.x, bounds.y)
+		var lat: float = _default_lane_lat(edge, edge_idx, dir_sign, bounds)
+		_lat_target = lat
 		world_pos = center + rt * lat
 	else:
 		world_pos = center
@@ -905,26 +1309,44 @@ func _evaluate_road(cand_w: Vector3, dt: float) -> Dictionary:
 	var t_road: Vector3 = world_fwd
 	var se: int = -1
 	var si: int = 0
+	var center_pt: Vector3 = cand_w
+	var have_edge: bool = false
 	if not RoadGraph.e_pts.is_empty():
-		var snap: Dictionary = RoadGraph.nearest_point(cand_w, 45.0)
-		if snap.is_empty() and dt > 0.0:
-			_snap_back_to_road(-1, 0)  # > 45 m off the graph: back onto the nearest road
-			snap_back_count += 1
-			out_pos = world_pos
-			snap = RoadGraph.nearest_point(out_pos, 45.0)
-		if snap.is_empty():
-			snap = GpsRoute._snap_xz(Vector2(out_pos.x, out_pos.z), 80.0)
-		if not snap.is_empty():
-			se = int(snap["edge"])
-			si = int(snap["i"])
+		# Prefer local projection onto our sticky current edge (never hop to a parallel carriageway)
+		if edge >= 0 and edge < RoadGraph.e_pts.size():
+			var pr: Dictionary = _project_on_edge(out_pos, edge, edge_idx)
+			if float(pr["dist_xz"]) <= 18.0:
+				se = edge
+				si = int(pr["i"])
+				center_pt = pr["center"] as Vector3
+				have_edge = true
+		if not have_edge:
+			var snap: Dictionary = RoadGraph.nearest_point(cand_w, 45.0)
+			if snap.is_empty() and dt > 0.0:
+				_snap_back_to_road(-1, 0)  # > 45 m off the graph: back onto the nearest road
+				snap_back_count += 1
+				out_pos = world_pos
+				snap = RoadGraph.nearest_point(out_pos, 45.0)
+			if snap.is_empty():
+				snap = GpsRoute._snap_xz(Vector2(out_pos.x, out_pos.z), 80.0)
+			if not snap.is_empty():
+				se = int(snap["edge"])
+				si = int(snap["i"])
+				edge = se
+				edge_idx = si
+				var pr_sn: Dictionary = _project_on_edge(out_pos, se, si)
+				si = int(pr_sn["i"])
+				center_pt = pr_sn["center"] as Vector3
+				have_edge = true
+		if have_edge:
 			edge = se
 			edge_idx = si
-			var pts: PackedVector3Array = RoadGraph.e_pts[se]
-			target_y = _sample_segment_y(pts, si, out_pos)
-			var sampled: Vector3 = _road_center(se, si)
-			if sampled.y == sampled.y:  # not NaN
-				target_y = sampled.y
-				out_pos = _clamp_to_road(out_pos, se, si, sampled)
+			if center_pt.y == center_pt.y:  # not NaN
+				target_y = center_pt.y
+				out_pos = _clamp_to_road(out_pos, se, si, center_pt, dt > 0.0)
+			else:
+				var pts: PackedVector3Array = RoadGraph.e_pts[se]
+				target_y = _sample_segment_y(pts, si, out_pos)
 			t_road = RoadGraph.tangent(se, si)
 			if t_road.dot(world_fwd) < 0.0:
 				t_road = -t_road
@@ -948,7 +1370,8 @@ func _sync_pose_immediate(dt: float) -> void:
 
 
 ## Keep the cruiser on the paved slab, never across an undivided highway median, and within MAX_LATERAL_M (~4 m) of the spline.
-func _clamp_to_road(pos: Vector3, e: int, i: int, center: Vector3) -> Vector3:
+## If lateral error exceeds 4 m, snap laterally back into the lane and gently align heading with the road.
+func _clamp_to_road(pos: Vector3, e: int, i: int, center: Vector3, allow_realign: bool = true) -> Vector3:
 	var rt: Vector3 = RoadGraph.right(e, i)
 	rt.y = 0.0
 	if rt.length_squared() < 1e-4:
@@ -967,8 +1390,25 @@ func _clamp_to_road(pos: Vector3, e: int, i: int, center: Vector3) -> Vector3:
 		_median_edge = -1
 		_median_side = 0.0
 	var bounds: Vector2 = _lateral_bounds(e, i, side)
+	var lane_c: float = _default_lane_lat(e, i, _edge_dir, bounds)
+	var raw_lane_err: float = absf(lat - lane_c)
+	var raw_spline_err: float = absf(lat)
 	var clamped_lat: float = clampf(lat, bounds.x, bounds.y)
+	if allow_realign and (raw_spline_err > MAX_LATERAL_M + 0.1 or raw_lane_err > MAX_LATERAL_M + 0.1):
+		var lane_lo: float = maxf(bounds.x, lane_c - MAX_LANE_DEV_M)
+		var lane_hi: float = minf(bounds.y, lane_c + MAX_LANE_DEV_M)
+		if lane_lo <= lane_hi:
+			clamped_lat = clampf(clamped_lat, lane_lo, lane_hi)
+		_lat_target = clamped_lat
+		var tan_v: Vector3 = RoadGraph.tangent(e, i) * float(_edge_dir)
+		tan_v.y = 0.0
+		if tan_v.length_squared() > 1e-4:
+			var tn: Vector3 = tan_v.normalized()
+			world_fwd = world_fwd.lerp(tn, 0.35).normalized()
+			_yaw_rate *= 0.5
+		snap_back_count += 1
 	last_lateral_m = absf(clamped_lat)
+	last_lane_err_m = absf(clamped_lat - lane_c)
 	var shift: float = clamped_lat - lat
 	return Vector3(pos.x + rt.x * shift, pos.y, pos.z + rt.z * shift)
 

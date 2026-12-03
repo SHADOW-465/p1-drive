@@ -93,6 +93,7 @@ func _ready() -> void:
 	var max_active_p1: int = 0
 	var any_nan: bool = false
 	var saw_heat1: bool = false
+	var max_lane_err_p1: float = 0.0
 	for _tick: int in 900:
 		await get_tree().physics_frame
 		if pm.heat >= 1:
@@ -101,11 +102,15 @@ func _ready() -> void:
 		for wp: Vector3 in pm.active_world_positions():
 			if not wp.is_finite():
 				any_nan = true
+		for c: Node in pm.get_children():
+			if c is PoliceCar:
+				max_lane_err_p1 = maxf(max_lane_err_p1, (c as PoliceCar).last_lane_err_m)
 		if pm.busted_count >= 1:
 			break
 
 	_check(saw_heat1, "Phase 1 activated heat >= 1 (cli --heat=%s)" % Settings.arg_value("--heat", "none"))
 	_check(max_active_p1 >= 1 and max_active_p1 <= PoliceManager.MAX_CRUISERS, "Phase 1 spawned cruiser within cap 3 (max %d)" % max_active_p1)
+	_check(max_lane_err_p1 < 3.5, "Phase 1 cruiser stayed within 3.5 m of lane centre (max=%.2f m)" % max_lane_err_p1)
 	_check(pm.busted_count == 1, "Phase 1 stationary player got BUSTED (busted_count=%d)" % pm.busted_count)
 	_check(pm.heat == 0 and pm.active_count() == 0, "Phase 1 busted reset heat=0 and despawned cruisers")
 	_check(pm.banner_kind == "busted" and pm.banner_text.begins_with("BUSTED"), "Phase 1 BUSTED banner set (%s)" % pm.banner_text.replace("\n", " "))
@@ -171,6 +176,9 @@ func _ready() -> void:
 
 	# Phase 3: Wall & thin-barrier blocking + lateral <= 4 m spline clamp
 	await _run_wall_test()
+
+	# Phase 4: Moving pursuit lane discipline (didn't weave off spline)
+	await _run_lane_test()
 
 	_finish(real_settings_path, settings_snap, real_wallet_path, saved_cash)
 
@@ -294,6 +302,88 @@ func _run_wall_test() -> void:
 	await get_tree().physics_frame
 
 	print("POLICE WALL %s" % ("PASS" if wall_fails == 0 else "FAIL (%d)" % wall_fails))
+
+
+func _run_lane_test() -> void:
+	# Pick a long edge (>= 60 samples ~240 m) and chase a moving target from 60 m behind
+	var test_e: int = -1
+	var best_len: int = 0
+	for e: int in RoadGraph.e_pts.size():
+		if RoadGraph.e_pts[e].size() > best_len:
+			best_len = RoadGraph.e_pts[e].size()
+			test_e = e
+	if test_e < 0 or best_len < 60:
+		_check(false, "Phase 4 found long road edge for lane weave test")
+		return
+
+	var step_m: float = maxf(RoadGraph.e_step[test_e], 0.1)
+	var cop_i0: int = 4
+	var cop_s0: float = float(cop_i0) * step_m
+	var p_s: float = cop_s0 + 60.0
+	var elen: float = RoadGraph.edge_length(test_e)
+	var c0: Vector3 = RoadGraph.sample(test_e, cop_s0)
+	var t0: Vector3 = RoadGraph.tangent(test_e, cop_i0)
+	t0.y = 0.0
+	t0 = t0.normalized() if t0.length_squared() > 1e-4 else Vector3.FORWARD
+	var rt0: Vector3 = RoadGraph.right(test_e, cop_i0)
+	rt0.y = 0.0
+	rt0 = rt0.normalized() if rt0.length_squared() > 1e-4 else Vector3.RIGHT
+	var init_lat: float = clampf(RoadGraph.lane_offset(test_e, cop_i0, 1), -PoliceCar.MAX_LATERAL_M, PoliceCar.MAX_LATERAL_M)
+	var start_w: Vector3 = c0 + rt0 * init_lat
+
+	Origin.offset = Vector3(floorf(start_w.x / 1024.0), 0.0, floorf(start_w.z / 1024.0)) * 1024.0
+	var pc := PoliceCar.new()
+	add_child(pc)
+	pc.setup(0, start_w, t0, 34.0, test_e, cop_i0)
+	var peers_empty: Array[PoliceCar] = []
+
+	var max_lane_err: float = 0.0
+	var max_lat: float = 0.0
+	var max_hdg_deg: float = 0.0
+	var yaw_reversals: int = 0
+	var prev_yaw_sign: int = 0
+	var dt: float = 1.0 / 60.0
+	var p_speed: float = 28.0
+	for _t: int in 150:
+		await get_tree().physics_frame
+		p_s = minf(p_s + p_speed * dt, elen - 8.0)
+		var pi: int = clampi(roundi(p_s / step_m), 0, RoadGraph.e_pts[test_e].size() - 1)
+		var pc_pos: Vector3 = RoadGraph.sample(test_e, p_s)
+		var prt: Vector3 = RoadGraph.right(test_e, pi)
+		prt.y = 0.0
+		var p_lat: float = clampf(RoadGraph.lane_offset(test_e, pi, 1), -PoliceCar.MAX_LATERAL_M, PoliceCar.MAX_LATERAL_M)
+		var pw: Vector3 = pc_pos + (prt.normalized() if prt.length_squared() > 1e-4 else Vector3.RIGHT) * p_lat
+		var pt: Vector3 = RoadGraph.tangent(test_e, pi)
+		pt.y = 0.0
+		pt = pt.normalized() if pt.length_squared() > 1e-4 else Vector3.FORWARD
+
+		var prev_fwd := Vector2(pc.world_fwd.x, pc.world_fwd.z).normalized()
+		pc.step(dt, pw, pt, p_speed, test_e, pi, 2, false, peers_empty)
+		var cur_fwd := Vector2(pc.world_fwd.x, pc.world_fwd.z).normalized()
+		var yaw_rate: float = prev_fwd.angle_to(cur_fwd) / dt
+		if absf(yaw_rate) > 0.25:
+			var ys: int = 1 if yaw_rate > 0.0 else -1
+			if prev_yaw_sign != 0 and ys != prev_yaw_sign:
+				yaw_reversals += 1
+			prev_yaw_sign = ys
+
+		max_lane_err = maxf(max_lane_err, pc.last_lane_err_m)
+		max_lat = maxf(max_lat, pc.last_lateral_m)
+		if pc.edge >= 0 and pc.edge < RoadGraph.e_pts.size():
+			var rt_tan: Vector3 = RoadGraph.tangent(pc.edge, clampi(pc.edge_idx, 0, RoadGraph.e_pts[pc.edge].size() - 1))
+			var rt_xz := Vector2(rt_tan.x, rt_tan.z)
+			if rt_xz.length_squared() > 1e-4:
+				var dev: float = rad_to_deg(absf(cur_fwd.angle_to(rt_xz.normalized())))
+				if dev > 90.0:
+					dev = 180.0 - dev
+				max_hdg_deg = maxf(max_hdg_deg, dev)
+
+	_check(max_lane_err < 3.5, "Phase 4 moving chase stayed < 3.5 m from lane centre (max=%.2f m)" % max_lane_err)
+	_check(max_lat <= PoliceCar.MAX_LATERAL_M + 0.15, "Phase 4 moving chase stayed within 4 m spline limit (max=%.2f m)" % max_lat)
+	_check(max_hdg_deg < 28.0 and yaw_reversals <= 4, "Phase 4 moving chase didn't weave off spline (max_hdg=%.1f deg, yaw_reversals=%d)" % [max_hdg_deg, yaw_reversals])
+	pc.queue_free()
+	await get_tree().physics_frame
+	await get_tree().physics_frame
 
 
 func _find_far_road_point(from_w: Vector3, min_d: float, max_d: float) -> Vector3:
