@@ -174,7 +174,7 @@ func _sync_from_settings() -> void:
 				var modes: PackedStringArray = ["clear", "overcast", "rain"]
 				var mi: int = modes.find(str(v))
 				(ctrl as OptionButton).selected = maxi(mi, 0)
-			elif k == "traffic_density":
+			elif k == "traffic_density" or k == "pedestrian_density":
 				var ti: int = TRAFFIC_IDS.find(str(v))
 				(ctrl as OptionButton).selected = ti if ti >= 0 else 1
 			else:
@@ -449,6 +449,14 @@ func _build_gameplay_tab() -> void:
 	tropt.item_selected.connect(func(idx: int) -> void: _set_setting("traffic_density", TRAFFIC_IDS[idx]))
 	trrow.add_child(tropt)
 	_ctrls["traffic_density"] = tropt
+	var pdrow := _row(vb, "Pedestrians", "People on city sidewalks (Off / Low / Normal)")
+	var pdopt := OptionButton.new()
+	for tl: String in TRAFFIC_LABELS:
+		pdopt.add_item(tl)
+	pdopt.custom_minimum_size.x = 220.0
+	pdopt.item_selected.connect(func(idx: int) -> void: _set_setting("pedestrian_density", TRAFFIC_IDS[idx]))
+	pdrow.add_child(pdopt)
+	_ctrls["pedestrian_density"] = pdopt
 
 
 func _on_time_btn(hour: float) -> void:

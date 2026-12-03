@@ -14,6 +14,7 @@ var dealership: Dealership
 var auto_shop: Dealership
 var race_manager: RaceManager
 var traffic_manager: TrafficManager
+var pedestrian_crowd: PedestrianCrowd
 var police_manager: PoliceManager
 var _fade: ColorRect
 var _boot_ready: bool = false
@@ -134,6 +135,11 @@ func _ready() -> void:
 	add_child(traffic_manager)
 	traffic_manager.car = car
 
+	pedestrian_crowd = PedestrianCrowd.new()
+	pedestrian_crowd.name = "PedestrianCrowd"
+	add_child(pedestrian_crowd)
+	pedestrian_crowd.car = car
+
 	police_manager = PoliceManager.new()
 	police_manager.name = "PoliceManager"
 	add_child(police_manager)
@@ -223,6 +229,8 @@ func _swap_car(id: String) -> void:
 		race_manager.car = car
 	if traffic_manager != null:
 		traffic_manager.car = car
+	if pedestrian_crowd != null:
+		pedestrian_crowd.car = car
 	if police_manager != null:
 		police_manager.car = car
 	world.target = car
