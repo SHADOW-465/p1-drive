@@ -9,12 +9,20 @@ const TMP_SETTINGS: String = "user://police_test_settings.cfg"
 const TMP_PROGRESS: String = "user://police_test_progress.cfg"
 
 var fails: int = 0
+var wall_fails: int = 0
 
 
 func _check(ok: bool, what: String) -> void:
 	print(("ok   " if ok else "FAIL ") + what)
 	if not ok:
 		fails += 1
+
+
+func _check_wall(ok: bool, what: String) -> void:
+	print(("ok   " if ok else "FAIL ") + what)
+	if not ok:
+		fails += 1
+		wall_fails += 1
 
 
 func _ready() -> void:
@@ -161,7 +169,131 @@ func _ready() -> void:
 	var leaked: int = _count_police_nodes(pm)
 	_check(leaked == 0 and pm.get_child_count() == 1, "Phase 2 0 leaked nodes (PoliceCar=%d, children=%d)" % [leaked, pm.get_child_count()])
 
+	# Phase 3: Wall & thin-barrier blocking + lateral <= 4 m spline clamp
+	await _run_wall_test()
+
 	_finish(real_settings_path, settings_snap, real_wallet_path, saved_cash)
+
+
+func _run_wall_test() -> void:
+	var wall_body: StaticBody3D = get_node_or_null(^"TestWall") as StaticBody3D
+	var wall_shape: CollisionShape3D = wall_body.get_node_or_null(^"CollisionShape3D") as CollisionShape3D if wall_body != null else null
+	_check_wall(wall_body != null and wall_shape != null, "Phase 3 TestWall StaticBody3D present in police_test.tscn")
+	if wall_body == null or wall_shape == null:
+		print("POLICE WALL FAIL")
+		return
+
+	# Pick a straight road segment with >= 22 samples (~88 m)
+	var test_e: int = RoadGraph.spawn_edge if (RoadGraph.spawn_edge >= 0 and RoadGraph.e_pts[RoadGraph.spawn_edge].size() >= 22) else -1
+	var i0: int = 2
+	if test_e >= 0:
+		var max_i0: int = RoadGraph.e_pts[test_e].size() - 20
+		i0 = clampi(RoadGraph.spawn_i - 6, 2, maxi(max_i0, 2))
+	else:
+		for e: int in RoadGraph.e_pts.size():
+			if RoadGraph.e_pts[e].size() >= 22:
+				test_e = e
+				i0 = 2
+				break
+	_check_wall(test_e >= 0, "Phase 3 found road edge for wall test (edge=%d)" % test_e)
+	if test_e < 0:
+		print("POLICE WALL FAIL")
+		return
+
+	var pts: PackedVector3Array = RoadGraph.e_pts[test_e]
+	var wall_i: int = i0 + 5
+	var tgt_i: int = mini(i0 + 16, pts.size() - 2)
+	var start_w: Vector3 = pts[i0]
+	var wall_w: Vector3 = pts[wall_i]
+	var target_w: Vector3 = pts[tgt_i]
+	var wall_fwd: Vector3 = pts[wall_i + 1] - pts[wall_i - 1]
+	wall_fwd.y = 0.0
+	wall_fwd = wall_fwd.normalized() if wall_fwd.length_squared() > 1e-4 else Vector3.FORWARD
+
+	Origin.offset = Vector3(floorf(wall_w.x / 1024.0), 0.0, floorf(wall_w.z / 1024.0)) * 1024.0
+
+	# 3A: Solid StaticBody3D BoxShape3D wall placed directly across the road
+	wall_body.collision_layer = 1
+	wall_body.collision_mask = 1
+	wall_body.global_transform = Transform3D(Basis.looking_at(wall_fwd, Vector3.UP), Origin.to_local(wall_w) + Vector3(0.0, 1.5, 0.0))
+	wall_shape.disabled = false
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	var pc_box := PoliceCar.new()
+	add_child(pc_box)
+	pc_box.setup(0, start_w, wall_fwd, 36.0, test_e, i0)
+	pc_box._repath_to(test_e, tgt_i)
+	var peers_empty: Array[PoliceCar] = []
+
+	var max_signed_box: float = -1e9
+	var max_lat_box: float = 0.0
+	var box_finite: bool = true
+	for _t: int in 120:
+		await get_tree().physics_frame
+		pc_box.step(1.0 / 60.0, target_w, wall_fwd, 25.0, test_e, tgt_i, 2, false, peers_empty)
+		if not pc_box.world_pos.is_finite():
+			box_finite = false
+		var sd: float = Vector3(pc_box.world_pos.x - wall_w.x, 0.0, pc_box.world_pos.z - wall_w.z).dot(wall_fwd)
+		max_signed_box = maxf(max_signed_box, sd)
+		max_lat_box = maxf(max_lat_box, pc_box.last_lateral_m)
+
+	_check_wall(box_finite, "Phase 3A box wall no NaN/Inf")
+	_check_wall(max_signed_box < -0.5, "Phase 3A cruiser stopped on allowed side of TestWall (max_signed=%.2f m < -0.5)" % max_signed_box)
+	_check_wall(pc_box.wall_hits >= 1, "Phase 3A cruiser registered wall collision (wall_hits=%d)" % pc_box.wall_hits)
+	_check_wall(max_lat_box <= PoliceCar.MAX_LATERAL_M + 0.15, "Phase 3A lateral offset stayed within 4 m spline limit (max=%.2f m)" % max_lat_box)
+
+	pc_box.queue_free()
+	wall_shape.disabled = true
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	# 3B: Zero-thickness ConcavePolygonShape3D barrier sheet (matches RoadMesher._rail_strip median/guardrail collider)
+	var sheet_body := StaticBody3D.new()
+	sheet_body.name = "TestBarrierSheet"
+	sheet_body.collision_layer = 1
+	sheet_body.collision_mask = 1
+	var sheet_cs := CollisionShape3D.new()
+	var sheet_shape := ConcavePolygonShape3D.new()
+	sheet_shape.backface_collision = true
+	var wall_rt: Vector3 = wall_fwd.cross(Vector3.UP).normalized()
+	var wc_local: Vector3 = Origin.to_local(wall_w)
+	var p_l0: Vector3 = wc_local - wall_rt * 12.0
+	var p_r0: Vector3 = wc_local + wall_rt * 12.0
+	var p_l1: Vector3 = p_l0 + Vector3(0.0, 0.95, 0.0)
+	var p_r1: Vector3 = p_r0 + Vector3(0.0, 0.95, 0.0)
+	sheet_shape.set_faces(PackedVector3Array([p_l0, p_r0, p_l1, p_l1, p_r0, p_r1]))
+	sheet_cs.shape = sheet_shape
+	sheet_body.add_child(sheet_cs)
+	add_child(sheet_body)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	var pc_rail := PoliceCar.new()
+	add_child(pc_rail)
+	pc_rail.setup(1, start_w, wall_fwd, 45.0, test_e, i0)
+	pc_rail._repath_to(test_e, tgt_i)
+
+	var max_signed_rail: float = -1e9
+	var rail_finite: bool = true
+	for _t: int in 120:
+		await get_tree().physics_frame
+		pc_rail.step(1.0 / 60.0, target_w, wall_fwd, 30.0, test_e, tgt_i, 3, false, peers_empty)
+		if not pc_rail.world_pos.is_finite():
+			rail_finite = false
+		var sd: float = Vector3(pc_rail.world_pos.x - wall_w.x, 0.0, pc_rail.world_pos.z - wall_w.z).dot(wall_fwd)
+		max_signed_rail = maxf(max_signed_rail, sd)
+
+	_check_wall(rail_finite, "Phase 3B thin barrier sheet no NaN/Inf")
+	_check_wall(max_signed_rail < 0.0, "Phase 3B cruiser did not tunnel through 0-thickness barrier sheet (max_signed=%.2f m < 0.0)" % max_signed_rail)
+	_check_wall(pc_rail.wall_hits >= 1, "Phase 3B cruiser registered thin barrier hit (wall_hits=%d)" % pc_rail.wall_hits)
+
+	pc_rail.queue_free()
+	sheet_body.queue_free()
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	print("POLICE WALL %s" % ("PASS" if wall_fails == 0 else "FAIL (%d)" % wall_fails))
 
 
 func _find_far_road_point(from_w: Vector3, min_d: float, max_d: float) -> Vector3:

@@ -1,6 +1,15 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene load_steps=3 format=3]
 
 [ext_resource type="Script" path="res://tests/police_test.gd" id="1"]
 
+[sub_resource type="BoxShape3D" id="BoxShape3D_wall"]
+size = Vector3(24, 4, 1.5)
+
 [node name="PoliceTest" type="Node3D"]
 script = ExtResource("1")
+
+[node name="TestWall" type="StaticBody3D" parent="."]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="TestWall"]
+shape = SubResource("BoxShape3D_wall")
+disabled = true

@@ -398,28 +398,47 @@ func _spawn_cruiser(player_w: Vector3, player_fwd: Vector3, player_speed: float,
 	var tan_v: Vector3 = RoadGraph.tangent(spawn_e, spawn_i)
 	tan_v.y = 0.0
 	var sp_fwd: Vector3 = tan_v.normalized() if tan_v.length_squared() > 1e-4 else player_fwd
-	# When player is driving, orient ahead spawns along player travel direction so they run alongside/ahead
-	# instead of blasting past head-on; when player is stopped, face toward the player.
+	# When player is driving (or on throttle), orient ahead spawns along player travel direction so they
+	# chase in lane instead of blasting past head-on; when player is stationary, face toward the player.
 	var to_player := Vector3(player_w.x - sp_w.x, 0.0, player_w.z - sp_w.z)
-	var init_v: float = 16.0
-	if player_speed > 8.0 and (sp_w - player_w).dot(player_fwd) > 0.0:
+	var player_driving: bool = player_speed > 4.0 or (car is Car and (car as Car).in_throttle > 0.25)
+	var init_v: float = 18.0
+	if player_driving and (sp_w - player_w).dot(player_fwd) > 0.0:
 		if sp_fwd.dot(player_fwd) < 0.0:
 			sp_fwd = -sp_fwd
-		init_v = maxf(player_speed * 0.80, 16.0)
+		init_v = maxf(player_speed * 0.80, 20.0)
 	else:
 		if to_player.length_squared() > 1.0 and sp_fwd.dot(to_player) < 0.0:
 			sp_fwd = -sp_fwd
-		init_v = maxf(player_speed * 0.90, 18.0)
+		init_v = maxf(player_speed * 0.90, 22.0)
 
 	var dir_sign: int = 1 if sp_fwd.dot(RoadGraph.tangent(spawn_e, spawn_i)) >= 0.0 else -1
-	var rt_v: Vector3 = RoadGraph.right(spawn_e, spawn_i) * float(dir_sign)
-	sp_w += rt_v * RoadGraph.lane_offset(spawn_e, spawn_i, dir_sign)
+	var rt_v: Vector3 = RoadGraph.right(spawn_e, spawn_i)
+	rt_v.y = 0.0
+	if rt_v.length_squared() > 1e-4:
+		rt_v = rt_v.normalized()
+		var raw_off: float = float(dir_sign) * RoadGraph.lane_offset(spawn_e, spawn_i, dir_sign)
+		var is_undivided_hw: bool = RoadGraph.e_type[spawn_e] == RoadGraph.HIGHWAY and not RoadGraph.divided(spawn_e)
+		var lo: float = (PoliceCar.MEDIAN_HALF_W + PoliceCar.CAR_HALF_W) if is_undivided_hw else 0.0
+		var side: float = 1.0 if raw_off >= 0.0 else -1.0
+		var slab_hi: float = RoadGraph.side_hw(spawn_e, spawn_i, side, RoadGraph.e_width[spawn_e] * 0.5) - PoliceCar.CAR_HALF_W
+		var hi: float = maxf(minf(slab_hi, PoliceCar.MAX_LATERAL_M), lo)
+		var lane_off: float = side * clampf(absf(raw_off), lo, hi)
+		sp_w += rt_v * lane_off
 
 	var pc := PoliceCar.new()
 	add_child(pc)
 	pc.setup(_cruisers.size(), sp_w, sp_fwd, init_v, spawn_e, spawn_i)
 	if car is PhysicsBody3D:
 		pc.ignore_body(car as PhysicsBody3D)
+	for other: PoliceCar in _cruisers:
+		if is_instance_valid(other):
+			var ob: PhysicsBody3D = other.get_collider_body()
+			var pb: PhysicsBody3D = pc.get_collider_body()
+			if ob != null:
+				pc.ignore_body(ob)
+			if pb != null:
+				other.ignore_body(pb)
 	if p_edge >= 0:
 		pc._repath_to(p_edge, p_idx)
 	_cruisers.append(pc)
