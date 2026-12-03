@@ -728,16 +728,17 @@ static func mesh(d: Dictionary, tx: int, tz: int, lod: int) -> void:
 				i += 1
 			_strip(e, s, i, origin, verts, norms, uvs, cols, idx)
 	var pad_i0: int = idx.size()
+	var pad_apron := PackedVector3Array()
 	if lod == TileGen.FULL:
 		for node: int in RoadGraph.nodes.size():
 			if _in_tile(RoadGraph.nodes[node], tx, tz) and RoadGraph.node_edges[node].size() >= 2:
 				var nk: int = RoadGraph.node_kind[node]
 				if nk == RoadGraph.NODE_MERGE:
-					_merge_aprons(node, origin, verts, norms, uvs, cols, idx)
+					_merge_aprons(node, origin, verts, norms, uvs, cols, idx, pad_apron)
 				elif nk == RoadGraph.NODE_ROUNDABOUT:
-					_roundabout_mesh(node, origin, verts, norms, uvs, cols, idx)
+					_roundabout_mesh(node, origin, verts, norms, uvs, cols, idx, pad_apron)
 				elif not _is_continuation_node(node):
-					_pad_fillet(node, origin, verts, norms, uvs, cols, idx)
+					_pad_fillet(node, origin, verts, norms, uvs, cols, idx, pad_apron)
 	# Drive slab is the collision floor. On the OSM world it is one layer at the visual
 	# surface (no second sheet, no copied kerb triangles, no tile-border extrapolation).
 	var splits := PackedInt32Array()
@@ -753,6 +754,8 @@ static func mesh(d: Dictionary, tx: int, tz: int, lod: int) -> void:
 				faces.append(verts[i2])
 	if lod == TileGen.FULL and OsmWorld.enabled and idx.size() > pad_i0:
 		_pad_faces(pad_i0, verts, cols, idx, faces)
+		if not pad_apron.is_empty():
+			faces.append_array(pad_apron)
 		splits.append(faces.size())
 	if not faces.is_empty():
 		d["road_faces"] = faces
@@ -763,14 +766,17 @@ static func mesh(d: Dictionary, tx: int, tz: int, lod: int) -> void:
 	d["road"] = {"verts": verts, "norms": norms, "uvs": uvs, "cols": cols, "idx": idx}
 
 
-## OSM: the drawn junction asphalt (pads, roundabout rings, merge aprons) as collider. Only the per-edge slabs collided,
-## so pad corners and roundabout rings were holes down to the terrain bench (or the valley under a bridge). Each vertex is
-## seated PAD_UNDER under the slab it covers (drawn height where no slab is), so the patch fills the holes and never
-## stands as a lip above, or a ledge below, a driven lane.
-## Triangles are split to <= PAD_SEG first so a long fan sliver cannot bulge above a slab between its vertices.
-## ponytail: slab lookup is this tile's faces only; a pad hanging over a tile border is not lowered on the far side.
+## OSM: the drawn junction asphalt (pads, roundabout rings, merge aprons) as collider.
+## On FULL tiles, drive slabs stop at edge_range(e) so pads/roundabouts are the sole collision surface inside junctions
+## (zero multi-slab height steps). Where a merge apron overlaps the continuous through-highway slab, vertices seat
+## PAD_UNDER below the co-level slab; everywhere else they stay at exact drawn height.
 const PAD_UNDER: float = 0.03
 const PAD_SEG: float = 4.0
+const SLAB_SHOULDER: float = 1.15  # flat shoulder margin outside carriageway half-width
+const APRON_W: float = 4.8  # stage-1 sloped off-road re-entry apron width outside the flat slab edge
+const APRON_DROP: float = 1.2  # stage-1 downward drop across APRON_W (25% / 14 deg)
+const APRON_W2: float = 6.0  # stage-2 outer continuation width so steep / min-2x2 terrain benches never float
+const APRON_DROP2: float = 2.0  # stage-2 drop across APRON_W2 (18.4 deg; total 3.2 m over 10.8 m)
 
 
 static func _pad_faces(i0: int, verts: PackedVector3Array, cols: PackedColorArray, idx: PackedInt32Array, faces: PackedVector3Array) -> void:
@@ -789,7 +795,7 @@ static func _pad_faces(i0: int, verts: PackedVector3Array, cols: PackedColorArra
 	var tri := PackedVector3Array()
 	for k: int in range(i0, idx.size(), 3):
 		if cols[idx[k]].b > 0.1 or cols[idx[k + 1]].b > 0.1 or cols[idx[k + 2]].b > 0.1:
-			continue  # asphalt only: kerbs, shoulders and verges keep no collider, as on the road strips
+			continue  # asphalt only: shoulders and sloped aprons come from pad_apron
 		tri.resize(0)
 		tri.append_array([verts[idx[k]], verts[idx[k + 1]], verts[idx[k + 2]]])
 		var q: int = 0
@@ -813,11 +819,12 @@ static func _pad_faces(i0: int, verts: PackedVector3Array, cols: PackedColorArra
 					tri.append_array([a, b, m, m, b, c])
 			elif (b - a).cross(c - a).length_squared() > 1e-6:
 				for v: Vector3 in [a, b, c]:
-					faces.append(Vector3(v.x, _slab_top(slab, grid, v) - PAD_UNDER, v.z))
+					faces.append(Vector3(v.x, _slab_top(slab, grid, v), v.z))
 			q += 3
 
 
-## Highest slab surface at v.xz in [v.y - 3, v.y + 0.6] (a deck overhead or a road underneath is another level), else v.y.
+## Highest co-level slab surface at v.xz (within +-0.35 m of v.y), seated PAD_UNDER under it so overlapping merge aprons
+## never form a lip above the mainline; exact v.y where no co-level slab covers v.
 static func _slab_top(slab: PackedVector3Array, grid: Dictionary[Vector2i, PackedInt32Array], v: Vector3) -> float:
 	var top: float = -1e9
 	for k: int in grid.get(Vector2i(floori(v.x / 4.0), floori(v.z / 4.0)), PackedInt32Array()):
@@ -832,9 +839,40 @@ static func _slab_top(slab: PackedVector3Array, grid: Dictionary[Vector2i, Packe
 		var w2: float = 1.0 - w0 - w1
 		if w0 >= -1e-4 and w1 >= -1e-4 and w2 >= -1e-4:
 			var y: float = w0 * a.y + w1 * b.y + w2 * c.y
-			if y > v.y - 3.0 and y < v.y + 0.6:
+			if absf(y - v.y) < 0.35:
 				top = maxf(top, y)
-	return top if top > -1e8 else v.y
+	return (top - PAD_UNDER) if top > -1e8 else v.y
+
+
+## Emits a flat SLAB_SHOULDER strip (matching road slabs) plus, on ground roads, a gentle sloped apron down to the
+## terrain bench along an exterior junction/roundabout/merge rim edge. Skips anything that enters another road's corridor.
+static func _emit_rim_apron(p0: Vector3, p1: Vector3, n0: Vector3, n1: Vector3, origin: Vector3, ground: bool, skip_edge: int, out: PackedVector3Array) -> void:
+	if not OsmWorld.enabled:
+		return
+	var d0 := Vector3(n0.x, 0.0, n0.z)
+	var d1 := Vector3(n1.x, 0.0, n1.z)
+	if d0.length_squared() < 1e-4 or d1.length_squared() < 1e-4:
+		return
+	d0 = d0.normalized()
+	d1 = d1.normalized()
+	var s0: Vector3 = p0 + d0 * SLAB_SHOULDER
+	var s1: Vector3 = p1 + d1 * SLAB_SHOULDER
+	var sm: Vector3 = (s0 + s1) * 0.5 + origin
+	var y_lo_s: float = minf(s0.y, s1.y) + origin.y
+	var y_hi_s: float = maxf(p0.y, p1.y) + origin.y
+	var sh_ok: bool = corridor_edge(sm.x, sm.z, y_lo_s, y_hi_s, 0.1, false, skip_edge) < 0
+	if sh_ok:
+		out.append_array([p0, s0, p1, s0, s1, p1])
+	if not ground:
+		return
+	var in0: Vector3 = s0 if sh_ok else p0
+	var in1: Vector3 = s1 if sh_ok else p1
+	var a0: Vector3 = in0 + d0 * APRON_W - Vector3(0.0, APRON_DROP, 0.0)
+	var a1: Vector3 = in1 + d1 * APRON_W - Vector3(0.0, APRON_DROP, 0.0)
+	if _append_apron_quad(-1, in0, in1, a0, a1, origin, out):
+		var b0: Vector3 = a0 + d0 * APRON_W2 - Vector3(0.0, APRON_DROP2, 0.0)
+		var b1: Vector3 = a1 + d1 * APRON_W2 - Vector3(0.0, APRON_DROP2, 0.0)
+		_append_apron_quad(-1, a0, a1, b0, b1, origin, out)
 
 
 static func _in_tile(p: Vector3, tx: int, tz: int) -> bool:
@@ -852,14 +890,16 @@ static func _drive_slab_faces(tx: int, tz: int, lod: int, splits: PackedInt32Arr
 	var origin := Vector3(tx * TILE, 0.0, tz * TILE)
 	var stride: int = 1 if OsmWorld.enabled else (2 if lod == TileGen.FULL else (4 if lod == TileGen.FAR else 3))
 	var runs: Array = RoadGraph.runs_in_tile(tx, tz)
+	var full_osm: bool = OsmWorld.enabled and lod == TileGen.FULL
 	for r: Vector3i in runs:
 		var edge: int = r.x
 		var pts: PackedVector3Array = RoadGraph.e_pts[edge]
 		if pts.size() < 2:
 			continue
-		var hw: float = RoadGraph.e_width[edge] * 0.5 + 1.15
-		var i: int = maxi(r.y, 0)
-		var last: int = mini(r.z, pts.size() - 1)
+		var hw: float = RoadGraph.e_width[edge] * 0.5 + SLAB_SHOULDER
+		var rng: Vector2i = edge_range(edge) if full_osm else Vector2i(0, pts.size() - 1)
+		var i: int = maxi(r.y, rng.x)
+		var last: int = mini(r.z, rng.y - 1) if full_osm else mini(r.z, pts.size() - 1)
 		while i <= last:
 			if not _in_tile(pts[i], tx, tz):
 				i += 1
@@ -867,8 +907,8 @@ static func _drive_slab_faces(tx: int, tz: int, lod: int, splits: PackedInt32Arr
 			var s0: int = i
 			while i <= last and _in_tile(pts[i], tx, tz):
 				i += 1
-			var b: int = mini(i, pts.size() - 1)
-			if OsmWorld.enabled:
+			var b: int = mini(i, rng.y) if full_osm else mini(i, pts.size() - 1)
+			if OsmWorld.enabled and not full_osm:
 				var cut_a: int = _slab_inset(edge, RoadGraph.e_a[edge]) if s0 == 0 else 0
 				var cut_b: int = _slab_inset(edge, RoadGraph.e_b[edge]) if b == pts.size() - 1 else 0
 				if s0 + cut_a < b - cut_b:
@@ -935,17 +975,27 @@ static func _emit_slab(edge: int, a: int, b: int, stride: int, hw: float, origin
 	if ids.size() < 2:
 		return
 	var seam: bool = OsmWorld.enabled
+	var emit_apron: bool = seam and lod == TileGen.FULL and RoadGraph.e_elev[edge] == 0
 	var drop_top: float = 0.0 if seam else (0.08 if lod == TileGen.FULL else 0.02)
 	var drops := PackedFloat32Array([drop_top] if seam else [drop_top, drop_top + 0.7])
 	for drop: float in drops:
 		var prev_l := Vector3.ZERO
 		var prev_r := Vector3.ZERO
+		var prev_al := Vector3.ZERO
+		var prev_ar := Vector3.ZERO
+		var prev_al2 := Vector3.ZERO
+		var prev_ar2 := Vector3.ZERO
+		var prev_cap_l: bool = false
+		var prev_cap_r: bool = false
 		var have: bool = false
 		for n: int in ids.size():
-			var hw_l: float = RoadGraph.side_hw(edge, ids[n], -1.0, hw) if seam else hw
-			var hw_r: float = RoadGraph.side_hw(edge, ids[n], 1.0, hw) if seam else hw
-			var left: Vector3 = _slab_corner(edge, ids[n], origin, hw_l, drop, -1.0)
-			var right: Vector3 = _slab_corner(edge, ids[n], origin, hw_r, drop, 1.0)
+			var idx_n: int = ids[n]
+			var hw_l: float = RoadGraph.side_hw(edge, idx_n, -1.0, hw) if seam else hw
+			var hw_r: float = RoadGraph.side_hw(edge, idx_n, 1.0, hw) if seam else hw
+			var frame: Array[Vector3] = _section_frame(edge, idx_n)
+			var p_loc: Vector3 = RoadGraph.e_pts[edge][idx_n] - origin - frame[2] * drop
+			var left: Vector3 = p_loc - frame[1] * hw_l
+			var right: Vector3 = p_loc + frame[1] * hw_r
 			if not seam and n == 0:
 				var back: Vector3 = _along(edge, ids[0], ids[1], -0.4)
 				left += back
@@ -954,6 +1004,12 @@ static func _emit_slab(edge: int, a: int, b: int, stride: int, hw: float, origin
 				var fwd: Vector3 = _along(edge, ids[n - 1], ids[n], 0.4)
 				left += fwd
 				right += fwd
+			var cap_l: bool = hw_l < hw - 0.01
+			var cap_r: bool = hw_r < hw - 0.01
+			var al: Vector3 = left - frame[1] * APRON_W - frame[2] * APRON_DROP
+			var ar: Vector3 = right + frame[1] * APRON_W - frame[2] * APRON_DROP
+			var al2: Vector3 = al - frame[1] * APRON_W2 - frame[2] * APRON_DROP2
+			var ar2: Vector3 = ar + frame[1] * APRON_W2 - frame[2] * APRON_DROP2
 			if have:
 				faces.append(prev_l)
 				faces.append(left)
@@ -961,9 +1017,39 @@ static func _emit_slab(edge: int, a: int, b: int, stride: int, hw: float, origin
 				faces.append(prev_r)
 				faces.append(left)
 				faces.append(right)
+				if emit_apron:
+					if not cap_l and not prev_cap_l:
+						if _append_apron_quad(-1, prev_l, left, prev_al, al, origin, faces):
+							_append_apron_quad(-1, prev_al, al, prev_al2, al2, origin, faces)
+					if not cap_r and not prev_cap_r:
+						if _append_apron_quad(-1, prev_r, right, prev_ar, ar, origin, faces):
+							_append_apron_quad(-1, prev_ar, ar, prev_ar2, ar2, origin, faces)
 			prev_l = left
 			prev_r = right
+			prev_al = al
+			prev_ar = ar
+			prev_al2 = al2
+			prev_ar2 = ar2
+			prev_cap_l = cap_l
+			prev_cap_r = cap_r
 			have = true
+
+
+static func _append_apron_quad(skip_edge: int, in0: Vector3, in1: Vector3, out0: Vector3, out1: Vector3, origin: Vector3, faces: PackedVector3Array) -> bool:
+	# Skip folded/inverted apron quads on the inside of tight hairpin bends.
+	if (out1.x - out0.x) * (in1.x - in0.x) + (out1.z - out0.z) * (in1.z - in0.z) <= 0.0:
+		return false
+	var wm: Vector3 = (in0 + in1 + out0 + out1) * 0.25 + origin
+	var w0: Vector3 = out0 + origin
+	var w1: Vector3 = out1 + origin
+	var y_lo: float = minf(w0.y, w1.y)
+	var y_hi: float = maxf(in0.y, in1.y) + origin.y
+	if corridor_edge(wm.x, wm.z, y_lo, y_hi, 0.2, false, skip_edge) >= 0:
+		return false
+	if corridor_edge(w0.x, w0.z, y_lo, y_hi, 0.2, false, skip_edge) >= 0 or corridor_edge(w1.x, w1.z, y_lo, y_hi, 0.2, false, skip_edge) >= 0:
+		return false
+	faces.append_array([in0, in1, out0, out0, in1, out1])
+	return true
 
 
 static func _slab_corner(edge: int, i: int, origin: Vector3, hw: float, drop: float, side: float) -> Vector3:
@@ -1136,10 +1222,10 @@ static func _ribbon(edge: int, r: Vector3i, origin: Vector3, verts: PackedVector
 
 
 ## Tapered acceleration/deceleration gore aprons where ramps/branches merge onto an unbroken motorway.
-static func _merge_aprons(node: int, origin: Vector3, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array) -> void:
+static func _merge_aprons(node: int, origin: Vector3, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, pad_apron: PackedVector3Array = PackedVector3Array()) -> void:
 	var thru: Vector2i = _merge_through_pair(node)
 	if thru.x < 0:
-		_pad_fillet(node, origin, verts, norms, uvs, cols, idx)
+		_pad_fillet(node, origin, verts, norms, uvs, cols, idx, pad_apron)
 		return
 	var h_edge: int = thru.x
 	var h_pts: PackedVector3Array = RoadGraph.e_pts[h_edge]
@@ -1188,6 +1274,9 @@ static func _merge_aprons(node: int, origin: Vector3, verts: PackedVector3Array,
 		var sw: float = SHOULDER_W[RoadGraph.e_type[e]]
 
 		var base_a: int = verts.size()
+		var prev_out_loc := Vector3.ZERO
+		var prev_out_n := Vector3.ZERO
+		var ground_m: bool = RoadGraph.e_elev[e] == 0 and RoadGraph.e_elev[m_edge] == 0
 		for k: int in steps + 1:
 			var t: float = float(k) / float(steps)
 			var s_m: float = lerpf(0.0, apex_dist, t)
@@ -1205,7 +1294,7 @@ static func _merge_aprons(node: int, origin: Vector3, verts: PackedVector3Array,
 				# Flare smoothly from highway shoulder out to branch outer corner.
 				var flare_w: float = lerpf(hw_main + 0.5, absf((edge_p - mp).dot(mrt)) + 0.5, s_ease)
 				outer_w = mp + mrt * (m_side * flare_w)
-				outer_w.y = lerpf(inner_w.y, edge_p.y, s_ease)
+				outer_w.y = lerpf(inner_w.y, edge_p.y, u_br)
 			else:
 				var u_tap: float = clampf((s_m - cut_dist) / maxf(apex_dist - cut_dist, 1.0), 0.0, 1.0)
 				var w_out_cut: float = absf((p_out - h_pos).dot(mrt))
@@ -1219,6 +1308,11 @@ static func _merge_aprons(node: int, origin: Vector3, verts: PackedVector3Array,
 			var p_out_loc: Vector3 = outer_w - origin
 			var p_sh_loc: Vector3 = sh_w - origin
 			var p_vg_loc: Vector3 = vg_w - origin
+			var out_n: Vector3 = mrt * m_side
+			if k > 0:
+				_emit_rim_apron(prev_out_loc, p_out_loc, prev_out_n, out_n, origin, ground_m, e, pad_apron)
+			prev_out_loc = p_out_loc
+			prev_out_n = out_n
 			# Order vertices left-to-right relative to m_dir so triangle winding faces upward.
 			if m_side > 0.0:
 				verts.append_array([p_in_loc, p_out_loc, p_sh_loc, p_vg_loc])
@@ -1240,7 +1334,7 @@ static func _merge_aprons(node: int, origin: Vector3, verts: PackedVector3Array,
 
 
 ## Circular paved roundabout with raised curbed grass central island and flared entry aprons.
-static func _roundabout_mesh(node: int, origin: Vector3, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array) -> void:
+static func _roundabout_mesh(node: int, origin: Vector3, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, pad_apron: PackedVector3Array = PackedVector3Array()) -> void:
 	var c_w: Vector3 = RoadGraph.nodes[node]
 	var c: Vector3 = c_w - origin
 	var r_outer: float = maxf(RoadGraph.node_radius[node], 18.0)
@@ -1253,12 +1347,15 @@ static func _roundabout_mesh(node: int, origin: Vector3, verts: PackedVector3Arr
 
 	# 1. Central island mound + raised granite kerb + circular carriageway ring
 	var c_top_i: int = verts.size()
-	verts.append(c + Vector3(0.0, 0.55, 0.0))
+	var c_top_p: Vector3 = c + Vector3(0.0, 0.55, 0.0)
+	verts.append(c_top_p)
 	norms.append(Vector3.UP)
 	uvs.append(Vector2.ZERO)
 	cols.append(island_col)
 
 	var ring_base: int = verts.size()
+	var prev_grass := Vector3.ZERO
+	var prev_in := Vector3.ZERO
 	for i: int in segs + 1:
 		var ang: float = float(i) / float(segs) * TAU
 		var dir := Vector3(cos(ang), 0.0, sin(ang))
@@ -1278,24 +1375,37 @@ static func _roundabout_mesh(node: int, origin: Vector3, verts: PackedVector3Arr
 			idx.append_array([prev, prev + 1, cur, prev + 1, cur + 1, cur])
 			idx.append_array([prev + 1, prev + 2, cur + 1, prev + 2, cur + 2, cur + 1])
 			idx.append_array([prev + 2, prev + 3, cur + 2, prev + 3, cur + 3, cur + 2])
+			# Sloped central island collider (no vertical 90 deg kerb cliff; prevents falling into island).
+			if OsmWorld.enabled:
+				pad_apron.append_array([c_top_p, prev_grass, p_grass])
+				pad_apron.append_array([prev_grass, prev_in, p_grass, prev_in, p_in, p_grass])
+		prev_grass = p_grass
+		prev_in = p_in
 
 	# 2. Flared entry aprons (pure asphalt across road mouths) + clipped perimeter shoulder & verge arcs
+	var all_ground: bool = true
 	var arms: Array[Dictionary] = []
 	for e: int in RoadGraph.node_edges[node]:
+		if RoadGraph.e_elev[e] != 0:
+			all_ground = false
 		var rng: Vector2i = edge_range(e)
 		var at_a: bool = (RoadGraph.e_a[e] == node)
 		var i_cut: int = rng.x if at_a else rng.y
 		var p_w: Vector3 = RoadGraph.e_pts[e][i_cut]
 		var out_d: Vector3 = _out_dir_xz(e, node)
+		var frame: Array[Vector3] = _section_frame(e, i_cut)
+		var rt_s: Vector3 = frame[1] if at_a else -frame[1]
 		var rt: Vector3 = out_d.cross(Vector3.UP).normalized()
 		var et: int = RoadGraph.e_type[e]
 		var hw: float = RoadGraph.e_width[e] * 0.5
+		var hw_l: float = RoadGraph.side_hw(e, i_cut, -1.0 if at_a else 1.0, hw) if OsmWorld.enabled else hw
+		var hw_r: float = RoadGraph.side_hw(e, i_cut, 1.0 if at_a else -1.0, hw) if OsmWorld.enabled else hw
 		var sw: float = SHOULDER_W[et]
 		var ang: float = fposmod(atan2(p_w.z - c_w.z, p_w.x - c_w.x), TAU)
 		var flare_ang: float = clampf((hw + 3.5) / r_outer, 0.14, 0.48)
 		arms.append({
-			"e": e, "type": et, "p_w": p_w, "out_d": out_d, "rt": rt,
-			"hw": hw, "sw": sw, "ang": ang, "flare": flare_ang,
+			"e": e, "type": et, "p_w": p_w, "out_d": out_d, "rt": rt, "rt_s": rt_s,
+			"hw": hw, "hw_l": hw_l, "hw_r": hw_r, "sw": sw, "ang": ang, "flare": flare_ang,
 		})
 	arms.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["ang"]) < float(b["ang"]))
 
@@ -1313,13 +1423,15 @@ static func _roundabout_mesh(node: int, origin: Vector3, verts: PackedVector3Arr
 
 		var p_w: Vector3 = arms[k]["p_w"]
 		var rt: Vector3 = arms[k]["rt"]
-		var hw: float = arms[k]["hw"]
+		var rt_s: Vector3 = arms[k]["rt_s"]
+		var hw_l: float = arms[k]["hw_l"]
+		var hw_r: float = arms[k]["hw_r"]
 		var sw: float = arms[k]["sw"]
 		var et: int = int(arms[k]["type"])
-		var p_l: Vector3 = (p_w - rt * hw) - origin
-		var p_r: Vector3 = (p_w + rt * hw) - origin
-		var p_sl: Vector3 = (p_w - rt * (hw + sw)) - origin - Vector3(0.0, SHOULDER_DROP, 0.0)
-		var p_sr: Vector3 = (p_w + rt * (hw + sw)) - origin - Vector3(0.0, SHOULDER_DROP, 0.0)
+		var p_l: Vector3 = (p_w - rt_s * hw_l) - origin
+		var p_r: Vector3 = (p_w + rt_s * hw_r) - origin
+		var p_sl: Vector3 = p_l - rt * sw - Vector3(0.0, SHOULDER_DROP, 0.0)
+		var p_sr: Vector3 = p_r + rt * sw - Vector3(0.0, SHOULDER_DROP, 0.0)
 		var p_vl: Vector3 = p_sl - rt * VERGE_W - Vector3(0.0, VERGE_DROP, 0.0)
 		var p_vr: Vector3 = p_sr + rt * VERGE_W - Vector3(0.0, VERGE_DROP, 0.0)
 		arms[k]["p_l"] = p_l
@@ -1334,7 +1446,7 @@ static func _roundabout_mesh(node: int, origin: Vector3, verts: PackedVector3Arr
 			var f: float = float(s) / 4.0
 			var a_ring: float = lerpf(ang_k - f_l, ang_k + f_r, f)
 			var r_dir := Vector3(cos(a_ring), 0.0, sin(a_ring))
-			var rp_in: Vector3 = c + r_dir * (r_outer - 0.5)
+			var rp_in: Vector3 = c + r_dir * (r_outer - clampf(r_outer * 0.005, 0.08, 0.15))
 			var rp_out: Vector3 = p_l.lerp(p_r, f)
 			verts.append_array([rp_in, rp_out])
 			norms.append_array([Vector3.UP, Vector3.UP])
@@ -1392,15 +1504,23 @@ static func _roundabout_mesh(node: int, origin: Vector3, verts: PackedVector3Arr
 				var cb: int = obase + pi * 3
 				idx.append_array([pb, pb + 1, cb, pb + 1, cb + 1, cb])
 				idx.append_array([pb + 1, pb + 2, cb + 1, pb + 2, cb + 2, cb + 1])
+				var p0_r: Vector3 = arc_pts[pi - 1][0] as Vector3
+				var p1_r: Vector3 = ap[0] as Vector3
+				var n0_r: Vector3 = (arc_pts[pi - 1][2] as Vector3) - p0_r
+				var n1_r: Vector3 = (ap[2] as Vector3) - p1_r
+				_emit_rim_apron(p0_r, p1_r, n0_r, n1_r, origin, all_ground, -1, pad_apron)
 
 
 ## Smooth filleted intersection pad with continuous kerb/shoulder/sidewalk corner arcs.
-static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array) -> void:
+static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, pad_apron: PackedVector3Array = PackedVector3Array()) -> void:
 	var centre: Vector3 = RoadGraph.nodes[node]
 	var is_city: bool = true
 	var any_type: int = RoadGraph.COUNTRY
+	var all_ground: bool = true
 	var arms: Array[Dictionary] = []
 	for e: int in RoadGraph.node_edges[node]:
+		if RoadGraph.e_elev[e] != 0:
+			all_ground = false
 		var et: int = RoadGraph.e_type[e]
 		if et != RoadGraph.CITY:
 			is_city = false
@@ -1446,16 +1566,29 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 		# Outward along arm k is out_d; right vector out_d x UP points clockwise (+angle)!
 		var p_l: Vector3 = a0["l"]
 		var p_next_l: Vector3 = a1["l"]
+		var gap: float = fposmod(float(a1["ang"]) - float(a0["ang"]), TAU) if na > 1 else TAU
+		var c_cross: float = (p_r.x - centre.x) * (p_next_l.z - centre.z) - (p_r.z - centre.z) * (p_next_l.x - centre.x)
+		var acute_overlap: bool = gap <= PI and c_cross <= 0.0
 		rim_pts.append_array([p_l, p_r])
 		rim_out_dirs.append_array([-(a0["rt"] as Vector3), a0["rt"] as Vector3])
 		rim_types.append_array([int(a0["type"]), int(a0["type"])])
-		rim_is_road.append_array([1, 0])
+		rim_is_road.append_array([1, 1 if acute_overlap else 0])
+		if acute_overlap:
+			continue  # acute V-crotch: arm edges already overlap, so do not sweep a backward arc/kerb across the road
 
 		# Smooth tangent-aligned corner arc from p_r (arm k right edge) to p_next_l (arm k+1 left edge)
 		var d0_xz := Vector2(-float((a0["out_d"] as Vector3).x), -float((a0["out_d"] as Vector3).z)).normalized()
 		var d1_xz := Vector2(-float((a1["out_d"] as Vector3).x), -float((a1["out_d"] as Vector3).z)).normalized()
 		var corner_ctrl: Vector3 = (p_r + p_next_l) * 0.5
-		if d0_xz.dot(d1_xz) > -0.94:
+		if gap > PI:
+			# Reflex outside of a sharp bend (e.g., deg-2 hairpin): pull the Bezier control behind centre so the arc wraps around outside.
+			var out_bis: Vector3 = -((a0["out_d"] as Vector3) + (a1["out_d"] as Vector3))
+			out_bis.y = 0.0
+			out_bis = out_bis.normalized() if out_bis.length_squared() > 1e-4 else (a0["rt"] as Vector3)
+			var mid_off: float = ((p_r + p_next_l) * 0.5 - centre).dot(-out_bis)
+			var reflex_r: float = maxf(mid_off, 0.0) + 2.0 * maxf(float(a0["hw"]), float(a1["hw"]))
+			corner_ctrl = Vector3(centre.x + out_bis.x * reflex_r, 0.5 * (p_r.y + p_next_l.y), centre.z + out_bis.z * reflex_r)
+		elif d0_xz.dot(d1_xz) > -0.94:
 			var det: float = d0_xz.x * (-d1_xz.y) - d0_xz.y * (-d1_xz.x)
 			if absf(det) > 0.05:
 				var rhs := Vector2(p_next_l.x - p_r.x, p_next_l.z - p_r.z)
@@ -1489,7 +1622,12 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 		uvs.append(Vector2(p.x - centre.x, p.z - centre.z))
 		cols.append(asphalt)
 	for i: int in rn:
-		idx.append_array([c_idx, fan_base + i, fan_base + ((i + 1) % rn)])
+		var j: int = (i + 1) % rn
+		var v1: Vector3 = rim_pts[i] - centre
+		var v2: Vector3 = rim_pts[j] - centre
+		if v1.x * v2.z - v1.z * v2.x <= 1e-4:
+			continue  # skip back-folded / degenerate wedge
+		idx.append_array([c_idx, fan_base + i, fan_base + j])
 
 	# Walk consecutive non-road perimeter spans and extrude matching shoulder/kerb/verge profile!
 	for i: int in rn:
@@ -1500,6 +1638,7 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 		var p1: Vector3 = rim_pts[j] - origin
 		var n0: Vector3 = rim_out_dirs[i]
 		var n1: Vector3 = rim_out_dirs[j]
+		_emit_rim_apron(p0, p1, n0, n1, origin, all_ground, -1, pad_apron)
 		var t_p: int = rim_types[i]
 		var sw: float = KERB_W if t_p == RoadGraph.CITY else SHOULDER_W[t_p]
 		var sh_y: float = KERB if t_p == RoadGraph.CITY else -SHOULDER_DROP
