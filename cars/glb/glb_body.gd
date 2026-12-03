@@ -239,11 +239,14 @@ func _build_aero(meshes: Array[MeshInstance3D]) -> void:
 
 ## Owner interiors bake the steering wheel into one cabin mesh. Cut the triangles inside a disc in front of the
 ## driver (car space, tilted wheel_tilt like the cockpit mount) out into a sibling "SteerWheel" the cockpit can turn.
-## cut: {match, center, radius, depth}. A triangle moves only if all three corners are inside, so the dash keeps its edges.
+## cut: {match, center, radius, depth}. Only complete connected components inside the disc and forward of the column
+## face move, so the dash, column shroud, cluster backing and mirror screens stay solid when the wheel turns.
 func _cut_wheel(meshes: Array[MeshInstance3D], cut: Dictionary) -> void:
 	var to_wheel: Transform3D = Transform3D(Basis(Vector3.RIGHT, -deg_to_rad(float(def["cockpit"].get("wheel_tilt", 22.0)))), _v3(cut["center"])).affine_inverse()
 	var r2: float = pow(float(cut["radius"]), 2.0)
 	var depth: float = float(cut.get("depth", 0.08))
+	var front_depth: float = depth + 0.015  # include front hub badge/trim sitting right at +depth
+	var back_plane: float = -0.02  # components lying wholly behind this plane belong to the stationary column/cluster
 	for m: MeshInstance3D in _matching(meshes, cut["match"]):
 		var xf: Transform3D = to_wheel * _rel(m)
 		var keep := ArrayMesh.new()
@@ -256,17 +259,67 @@ func _cut_wheel(meshes: Array[MeshInstance3D], cut: Dictionary) -> void:
 			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array(range(v.size()))
 			var inside := PackedByteArray()
 			inside.resize(v.size())
+			var wpos := PackedVector3Array()
+			wpos.resize(v.size())
+			var any_in: bool = false
 			for i: int in v.size():
 				var p: Vector3 = xf * v[i]
-				inside[i] = 1 if p.x * p.x + p.y * p.y < r2 and absf(p.z) < depth else 0
+				wpos[i] = p
+				var ok: bool = p.x * p.x + p.y * p.y < r2 and p.z > -depth and p.z < front_depth
+				inside[i] = 1 if ok else 0
+				if ok:
+					any_in = true
 			var ki := PackedInt32Array()
 			var ti := PackedInt32Array()
-			for t: int in range(0, idx.size(), 3):
-				var tri: PackedInt32Array = idx.slice(t, t + 3)
-				if inside[tri[0]] and inside[tri[1]] and inside[tri[2]]:
-					ti.append_array(tri)
-				else:
-					ki.append_array(tri)
+			if not any_in:
+				ki = idx
+			else:
+				# Position-welded union-find over triangles touching the cut volume: reject any part connected
+				# to vertices outside the cut (dash/column/mirror) or wholly behind back_plane (cluster housing).
+				var uf := {}
+				var comp_ext := {}
+				var comp_zmax := {}
+				var cand_tris := PackedInt32Array()
+				for t: int in range(0, idx.size(), 3):
+					var i0: int = idx[t]
+					var i1: int = idx[t + 1]
+					var i2: int = idx[t + 2]
+					var n_in: int = inside[i0] + inside[i1] + inside[i2]
+					if n_in == 0:
+						continue
+					var k0 := Vector3i((wpos[i0] * 1000.0).round())
+					var k1 := Vector3i((wpos[i1] * 1000.0).round())
+					var k2 := Vector3i((wpos[i2] * 1000.0).round())
+					if not uf.has(k0): uf[k0] = k0
+					if not uf.has(k1): uf[k1] = k1
+					if not uf.has(k2): uf[k2] = k2
+					_uf_union(uf, k0, k1)
+					_uf_union(uf, k1, k2)
+					if n_in == 3:
+						cand_tris.append(t)
+				for t: int in range(0, idx.size(), 3):
+					var i0: int = idx[t]
+					var i1: int = idx[t + 1]
+					var i2: int = idx[t + 2]
+					var n_in: int = inside[i0] + inside[i1] + inside[i2]
+					if n_in == 0:
+						continue
+					var r: Vector3i = _uf_find(uf, Vector3i((wpos[i0] * 1000.0).round()))
+					if n_in < 3:
+						comp_ext[r] = true
+					var tz: float = maxf(wpos[i0].z, maxf(wpos[i1].z, wpos[i2].z))
+					comp_zmax[r] = maxf(float(comp_zmax.get(r, -1e9)), tz)
+				var take_mask := {}
+				for t: int in cand_tris:
+					var r: Vector3i = _uf_find(uf, Vector3i((wpos[idx[t]] * 1000.0).round()))
+					if not comp_ext.has(r) and float(comp_zmax.get(r, -1e9)) >= back_plane:
+						take_mask[t] = true
+				for t: int in range(0, idx.size(), 3):
+					var tri: PackedInt32Array = idx.slice(t, t + 3)
+					if take_mask.has(t):
+						ti.append_array(tri)
+					else:
+						ki.append_array(tri)
 			var mat: Material = m.mesh.surface_get_material(s)
 			if not ki.is_empty():
 				arr[Mesh.ARRAY_INDEX] = ki
@@ -302,6 +355,25 @@ func _cut_wheel(meshes: Array[MeshInstance3D], cut: Dictionary) -> void:
 		w.transform = m.transform
 		w.cast_shadow = m.cast_shadow
 		m.get_parent().add_child(w)
+
+
+static func _uf_find(uf: Dictionary, x: Vector3i) -> Vector3i:
+	var cur: Vector3i = x
+	while uf[cur] != cur:
+		cur = uf[cur]
+	var c2: Vector3i = x
+	while uf[c2] != cur:
+		var nxt: Vector3i = uf[c2]
+		uf[c2] = cur
+		c2 = nxt
+	return cur
+
+
+static func _uf_union(uf: Dictionary, a: Vector3i, b: Vector3i) -> void:
+	var ra: Vector3i = _uf_find(uf, a)
+	var rb: Vector3i = _uf_find(uf, b)
+	if ra != rb:
+		uf[ra] = rb
 
 
 ## Reparent keeping the car-space pose; parent sits at hub (w is not in the tree yet, so no reparent()).

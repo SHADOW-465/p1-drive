@@ -15,8 +15,8 @@ const HAS_LOD1: PackedByteArray = [1, 1, 1, 0, 0, 1, 0, 1, 1]
 ## LOD1) over the XFADE metres before VIS_LOD0_END; LOD1 fades out over the last FAR_FADE metres of the scatter range.
 const VIS_LOD0_END: PackedFloat32Array = [110.0, 110.0, 110.0, 120.0, 90.0, 110.0, 80.0, 100.0, 100.0]
 const VIS_MAX_END: PackedFloat32Array = [999.0, 999.0, 999.0, 120.0, 90.0, 999.0, 80.0, 999.0, 999.0]
-const XFADE: float = 10.0
-const FAR_FADE: float = 40.0
+const XFADE: float = 20.0
+const FAR_FADE: float = 80.0
 ## Visibility range padding of a 256 m chunk (culled by its AABB centre); foliage.gdshader clamps each tree's band
 ## distance to centre distance +- margin. Within it trees fade one by one; past it a chunk's near or far corner fades as a
 ## group. LOD_MARGIN: LOD0 <-> LOD1 crossfade (groups only trees 45+ m away); FAR_MARGIN: last fade (far / no LOD1).
