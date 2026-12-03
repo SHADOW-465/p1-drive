@@ -1,10 +1,10 @@
 class_name PedestrianMesh
 extends RefCounted
-## Last-resort low-poly pedestrian ArrayMesh (~126 tris, no skeleton): box legs and sleeves, 8-sided
-## torso, 6-sided neck/head/hair. Faces -Z, feet at y = 0, ~1.78 m tall.
-## Surface 0 (shirt + sleeves) uses vertex_color_use_as_albedo so MultiMesh.use_colors varies the outfit;
-## surface 1 is skin and surface 2 trousers + hair, each with its own fixed material.
-# ponytail: procedural stand-in, no CC0/CC-BY human mesh was found in assets/ or Downloads. Swap for a real GLB when one lands.
+## Sidewalk pedestrian meshes: Quaternius CC0 low-poly humans baked to <= 1,900 tris by
+## tools/bake_people_meshes.gd (relaxed idle pose, facing -Z, feet at y = 0, ~1.66-1.75 m tall).
+## Surface 0 ("outfit") uses vertex_color_use_as_albedo so MultiMesh.use_colors varies the shirt/dress;
+## surface 1 ("body") keeps skin, hair, eyes, pants and shoes via a palette texture.
+## Falls back to a procedural low-poly mesh only if the baked .res files are missing.
 
 const SHIRTS: PackedColorArray = [
 	Color(0.92, 0.92, 0.90),  # white
@@ -19,10 +19,36 @@ const SHIRTS: PackedColorArray = [
 	Color(0.48, 0.34, 0.24),  # tan
 ]
 
+## Baked from assets/models/cc0_people/*.glb (re-run tools/bake_people_meshes.gd after changing a model)
+const PEOPLE_MESHES: PackedStringArray = [
+	"res://assets/models/cc0_people/baked/man.res",
+	"res://assets/models/cc0_people/baked/woman_a.res",
+	"res://assets/models/cc0_people/baked/woman_b.res",
+]
+
 static var _mesh: ArrayMesh = null
+static var _meshes: Array[ArrayMesh] = []
+
+
+static func meshes() -> Array[ArrayMesh]:
+	if not _meshes.is_empty():
+		return _meshes
+	for p: String in PEOPLE_MESHES:
+		if ResourceLoader.exists(p):
+			var m: ArrayMesh = load(p) as ArrayMesh
+			if m != null:
+				_meshes.append(m)
+	if _meshes.is_empty():
+		push_warning("PedestrianMesh: baked people meshes missing, using procedural fallback")
+		_meshes.append(_procedural_mesh())
+	return _meshes
 
 
 static func mesh() -> ArrayMesh:
+	return meshes()[0]
+
+
+static func _procedural_mesh() -> ArrayMesh:
 	if _mesh != null:
 		return _mesh
 	var shirt := MeshBuilder.new()

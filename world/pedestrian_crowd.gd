@@ -1,6 +1,7 @@
 class_name PedestrianCrowd
 extends Node3D
-## Pooled kinematic pedestrians on city sidewalks: one MultiMeshInstance3D, no physics, no skeleton.
+## Pooled kinematic pedestrians on city sidewalks: one MultiMeshInstance3D per baked human variant,
+## no physics, no skeleton.
 ## Each walker sits on the sidewalk of a CITY RoadGraph edge (half paved width + kerb + ~1.1 m) where the
 ## OsmWorld CITY weight is high, strolls along the road tangent or stands, turns back at edge ends and
 ## junction corridors, and is recycled > RECYCLE_DIST m from the player onto a sidewalk 20-90 m away.
@@ -16,6 +17,7 @@ const RESPAWN_COOLDOWN: float = 0.5
 var car: Node3D = null
 
 var _mmi: MultiMeshInstance3D
+var _mmis: Array[MultiMeshInstance3D] = []
 var _active: PackedByteArray = PackedByteArray()
 var _edge: PackedInt32Array = PackedInt32Array()
 var _dir: PackedInt32Array = PackedInt32Array()  # walking direction along the edge
@@ -28,7 +30,9 @@ var _walking: PackedByteArray = PackedByteArray()
 var _phase: PackedFloat32Array = PackedFloat32Array()
 var _scale: PackedFloat32Array = PackedFloat32Array()
 var _color: PackedInt32Array = PackedInt32Array()
+var _model: PackedInt32Array = PackedInt32Array()
 var _world_pos: PackedVector3Array = PackedVector3Array()
+var _vis: PackedInt32Array = PackedInt32Array()
 var _cap: int = 12
 var _rng := RandomNumberGenerator.new()
 var _spawn_timer: float = 0.0
@@ -48,18 +52,23 @@ func _ready() -> void:
 	_phase.resize(MAX_POOL)
 	_scale.resize(MAX_POOL)
 	_color.resize(MAX_POOL)
+	_model.resize(MAX_POOL)
 	_world_pos.resize(MAX_POOL)
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
-	mm.instance_count = MAX_POOL
-	mm.visible_instance_count = 0
-	mm.mesh = PedestrianMesh.mesh()
-	_mmi = MultiMeshInstance3D.new()
-	_mmi.name = "Pedestrians"
-	_mmi.multimesh = mm
-	_mmi.custom_aabb = AABB(Vector3(-2600.0, -1000.0, -2600.0), Vector3(5200.0, 2000.0, 5200.0))
-	add_child(_mmi)
+	for m: ArrayMesh in PedestrianMesh.meshes():
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.instance_count = MAX_POOL
+		mm.visible_instance_count = 0
+		mm.mesh = m
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "Pedestrians%d" % _mmis.size()
+		mmi.multimesh = mm
+		mmi.custom_aabb = AABB(Vector3(-2600.0, -1000.0, -2600.0), Vector3(5200.0, 2000.0, 5200.0))
+		add_child(mmi)
+		_mmis.append(mmi)
+	_mmi = _mmis[0] if not _mmis.is_empty() else null
+	_vis.resize(_mmis.size())
 	Origin.shifted.connect(_on_origin_shift)
 	Settings.settings_changed.connect(reconfigure)
 	reconfigure()
@@ -190,8 +199,9 @@ func _populate(slots: Array[int], player_w: Vector3) -> bool:
 			_walking[slot] = 1 if _rng.randf() < 0.65 else 0
 			_timer[slot] = _rng.randf_range(2.0, 10.0)
 			_phase[slot] = _rng.randf() * TAU
-			_scale[slot] = _rng.randf_range(0.9, 1.07)
+			_scale[slot] = _rng.randf_range(0.93, 1.07)
 			_color[slot] = _rng.randi_range(0, PedestrianMesh.SHIRTS.size() - 1)
+			_model[slot] = 0 if (_mmis.size() <= 1 or _rng.randf() < 0.5) else _rng.randi_range(1, _mmis.size() - 1)
 			_world_pos[slot] = p
 			spawned = true
 			break
@@ -212,13 +222,15 @@ static func _city_weight(p: Vector3) -> float:
 
 
 func _sync() -> void:
-	if _mmi == null:
+	if _mmis.is_empty():
 		return
-	var mm: MultiMesh = _mmi.multimesh
-	var vis: int = 0
+	_vis.fill(0)
 	for i: int in _cap:
 		if _active[i] == 0:
 			continue
+		var mi: int = clampi(_model[i], 0, _mmis.size() - 1)
+		var mm: MultiMesh = _mmis[mi].multimesh
+		var v: int = _vis[mi]
 		var e: int = _edge[i]
 		var idx: int = clampi(roundi(_dist[i] / maxf(RoadGraph.e_step[e], 0.1)), 0, RoadGraph.e_pts[e].size() - 1)
 		var fwd: Vector3 = RoadGraph.tangent(e, idx) * float(_dir[i])
@@ -227,7 +239,8 @@ func _sync() -> void:
 		var walk: float = 1.0 if _walking[i] != 0 else 0.0
 		var bob: float = absf(sin(_phase[i])) * 0.045 * walk
 		var basis := Basis.looking_at(fwd, Vector3.UP).rotated(fwd, sin(_phase[i]) * 0.04 * walk).scaled(Vector3.ONE * _scale[i])
-		mm.set_instance_transform(vis, Transform3D(basis, Origin.to_local(_world_pos[i]) + Vector3(0.0, bob, 0.0)))
-		mm.set_instance_color(vis, PedestrianMesh.SHIRTS[_color[i]].srgb_to_linear())
-		vis += 1
-	mm.visible_instance_count = vis
+		mm.set_instance_transform(v, Transform3D(basis, Origin.to_local(_world_pos[i]) + Vector3(0.0, bob, 0.0)))
+		mm.set_instance_color(v, PedestrianMesh.SHIRTS[_color[i]].srgb_to_linear())
+		_vis[mi] = v + 1
+	for mi: int in _mmis.size():
+		_mmis[mi].multimesh.visible_instance_count = _vis[mi]

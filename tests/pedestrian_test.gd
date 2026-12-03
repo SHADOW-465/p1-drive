@@ -23,10 +23,15 @@ func _ready() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(TMP))
 
 	# 1. Mesh budget
-	var m: ArrayMesh = PedestrianMesh.mesh()
-	var tris: int = TrafficMesh.tri_count(m)
-	_check(tris >= 80 and tris <= 150, "pedestrian mesh tris in [80, 150] (%d)" % tris)
-	_check(m.get_surface_count() == 3, "pedestrian mesh has 3 surfaces (%d)" % m.get_surface_count())
+	var ms: Array[ArrayMesh] = PedestrianMesh.meshes()
+	_check(ms.size() >= 2 and ms.size() <= 3, "pedestrian meshes count in [2, 3] (%d)" % ms.size())
+	for k: int in ms.size():
+		var m: ArrayMesh = ms[k]
+		var tris: int = TrafficMesh.tri_count(m)
+		var bb: AABB = m.get_aabb()
+		_check(tris >= 500 and tris <= 2500, "pedestrian mesh %d tris in [500, 2500] (%d)" % [k, tris])
+		_check(m.get_surface_count() == 2, "pedestrian mesh %d has 2 surfaces (%d)" % [k, m.get_surface_count()])
+		_check(bb.size.y >= 1.5 and bb.size.y <= 1.9 and absf(bb.position.y) < 0.05, "pedestrian mesh %d height %.2f m, feet y=%.3f" % [k, bb.size.y, bb.position.y])
 
 	# 2. Settings persistence and caps
 	var legacy := ConfigFile.new()
@@ -93,9 +98,10 @@ func _ready() -> void:
 		if ac > pc.cap():
 			_check(false, "tick %d: active_count %d > cap %d" % [tick, ac, pc.cap()])
 			break
-		for v: int in pc._mmi.multimesh.visible_instance_count:
-			if not pc._mmi.multimesh.get_instance_transform(v).origin.is_finite():
-				any_nan = true
+		for mmi: MultiMeshInstance3D in pc._mmis:
+			for v: int in mmi.multimesh.visible_instance_count:
+				if not mmi.multimesh.get_instance_transform(v).origin.is_finite():
+					any_nan = true
 		for i: int in PedestrianCrowd.MAX_POOL:
 			if pc._active[i] == 0:
 				continue
