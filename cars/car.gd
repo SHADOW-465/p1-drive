@@ -169,12 +169,15 @@ func _physics_process(dt: float) -> void:
 		if not w.use_as_steering:
 			w.wheel_friction_slip = _rear_grip
 
+	var sport: bool = Settings.drive_mode == "sport"
+	var power_mul: float = 1.20 if sport else 1.0
+	var lim_kmh: float = limiter_kmh * (1.08 if sport else 1.0)
 	var force: float
 	if reversing:
 		force = -0.4 * throttle * max_force * clampf((40.0 - speed_kmh) / 5.0, 0.0, 1.0)
 	else:
-		force = throttle * minf(max_force, max_power / maxf(absf(speed), 1.0)) * drivetrain.force_scale()
-		force *= clampf((limiter_kmh - speed_kmh) / 5.0, 0.0, 1.0)
+		force = throttle * minf(max_force * power_mul, (max_power * power_mul) / maxf(absf(speed), 1.0)) * drivetrain.force_scale()
+		force *= clampf((lim_kmh - speed_kmh) / 5.0, 0.0, 1.0)
 	var slipping: bool = false
 	var min_skid: float = 1.0
 	for w: VehicleWheel3D in _wheels:

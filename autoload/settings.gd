@@ -15,7 +15,7 @@ const KEYS: Dictionary = {
 	"companion_toggle": [KEY_P], "drift_toggle": [KEY_G],
 	"look_left": [KEY_Q], "look_right": [KEY_E],
 	"autopilot_toggle": [KEY_F6], "garage_interact": [KEY_F],  # E is Look Right
-	"race_cancel": [KEY_BACKSPACE],
+	"drive_mode_toggle": [KEY_X], "race_cancel": [KEY_BACKSPACE],
 }
 ## Rebindable actions (keyboard only) in menu order. companion_toggle stays fixed: nothing handles it yet.
 const BIND_LABELS: Dictionary = {
@@ -25,7 +25,7 @@ const BIND_LABELS: Dictionary = {
 	"autopilot_toggle": "Autopilot", "time_skip": "Time +1h", "radio_next": "Radio Next",
 	"radio_prev": "Radio Previous", "radio_toggle": "Radio Play / Pause", "fps_toggle": "FPS Counter",
 	"pause": "Pause Menu", "garage_interact": "Garage (paint)",
-	"race_cancel": "Cancel Race",
+	"drive_mode_toggle": "Drive Mode", "race_cancel": "Cancel Race",
 }
 const PAD_BUTTONS: Dictionary = {
 	"handbrake": 0, "drs": 10, "camera_toggle": 3, "respawn": 4, "radio_next": 14,
@@ -110,6 +110,7 @@ var steer_sensitivity: float = 1.0
 var countersteer_assist: float = 0.5
 
 const TRAFFIC_DENSITIES: PackedStringArray = ["off", "low", "normal"]
+const DRIVE_MODES: PackedStringArray = ["normal", "sport"]
 
 # Gameplay
 var auto_headlights: bool = true
@@ -118,6 +119,7 @@ var weather_mode: String = "clear"
 var companion_visible: bool = false
 var music_dir: String = ""
 var map_id: String = "triland"  # OsmWorld reads this from CONFIG_PATH at start-up (applies on next start)
+var drive_mode: String = "normal"  # "normal" | "sport" (DRIVE_MODES)
 var autopilot_max_kmh: float = 90.0
 var free_play: bool = true  # false: the Car dropdown lists only cars owned (Wallet)
 var traffic_density: String = "low"  # "off" | "low" | "normal"
@@ -160,6 +162,9 @@ func _ready() -> void:
 	if music_dir == "":
 		music_dir = _default_music_dir()
 	load_settings()
+	var arg_dm: String = arg_value("--drive_mode", "").to_lower()
+	if DRIVE_MODES.has(arg_dm):
+		drive_mode = arg_dm
 	call_deferred("apply_all")
 
 
@@ -172,6 +177,10 @@ func _default_music_dir() -> String:
 
 func is_high() -> bool:
 	return preset == "high"
+
+
+func is_sport() -> bool:
+	return drive_mode == "sport"
 
 
 func register_high_handler(cb: Callable) -> void:
@@ -209,7 +218,7 @@ func snapshot() -> Dictionary:
 		"sfx_vol": sfx_vol, "music_vol": music_vol, "steer_sensitivity": steer_sensitivity,
 		"countersteer_assist": countersteer_assist, "auto_headlights": auto_headlights,
 		"weather_mode": weather_mode, "companion_visible": companion_visible, "music_dir": music_dir, "car_id": car_id, "map_id": map_id, "free_play": free_play,
-		"autopilot_max_kmh": autopilot_max_kmh, "traffic_density": traffic_density, "pedestrian_density": pedestrian_density, "key_binds": key_binds.duplicate(true),
+		"autopilot_max_kmh": autopilot_max_kmh, "drive_mode": drive_mode, "traffic_density": traffic_density, "pedestrian_density": pedestrian_density, "key_binds": key_binds.duplicate(true),
 	}
 
 
@@ -313,6 +322,7 @@ func load_settings() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(config_path) != OK:
 		apply_preset("medium")
+		drive_mode = "normal"
 		traffic_density = "low"
 		pedestrian_density = "low"
 		paint.clear()
@@ -340,9 +350,12 @@ func load_settings() -> void:
 					ks.append(int(k))
 		key_binds[a] = ks if not ks.is_empty() else (KEYS[a] as Array).duplicate()
 	apply_key_binds()
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh", "free_play", "traffic_density", "pedestrian_density"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "drive_mode", "autopilot_max_kmh", "free_play", "traffic_density", "pedestrian_density"]:
 		if cfg.has_section_key("gameplay", k):
 			set(k, cfg.get_value("gameplay", k))
+	drive_mode = str(cfg.get_value("gameplay", "drive_mode", "normal")).to_lower()
+	if not DRIVE_MODES.has(drive_mode):
+		drive_mode = "normal"
 	traffic_density = str(cfg.get_value("gameplay", "traffic_density", "low")).to_lower()
 	if not TRAFFIC_DENSITIES.has(traffic_density):
 		traffic_density = "low"
@@ -372,7 +385,7 @@ func save_settings() -> void:
 		cfg.set_value("controls", k, get(k))
 	for a: String in key_binds:
 		cfg.set_value("controls", "key_" + a, key_binds[a])
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "autopilot_max_kmh", "free_play", "traffic_density", "pedestrian_density"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "drive_mode", "autopilot_max_kmh", "free_play", "traffic_density", "pedestrian_density"]:
 		cfg.set_value("gameplay", k, get(k))
 	for id: String in paint:
 		cfg.set_value("paint", id, [paint[id]["color"], paint[id]["matte"]])

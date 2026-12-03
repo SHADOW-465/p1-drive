@@ -11,6 +11,7 @@ var police: PoliceManager
 
 var _radio_lbl: Label
 var _ap_lbl: Label
+var _mode_lbl: Label
 var _fps_lbl: Label
 var _cash_lbl: Label
 var _race_lbl: Label
@@ -21,6 +22,7 @@ var _speedo: Speedo
 var _minimap: Minimap
 var _gps: _GpsPanel
 var _radio_text: String = "No music"
+var _last_drive_mode: String = ""
 
 
 func _ready() -> void:
@@ -31,6 +33,7 @@ func _ready() -> void:
 	_layout()
 	_fps_lbl.visible = Settings.fps_visible
 	_minimap.visible = Settings.minimap_visible
+	_update_drive_mode()
 	set_radio_text(Radio.status_text())
 	_cash_lbl.text = Wallet.money(Wallet.cash)
 	Wallet.cash_changed.connect(func(c: int) -> void: _cash_lbl.text = Wallet.money(c))
@@ -40,6 +43,7 @@ func _ready() -> void:
 			_fps_lbl.visible = Settings.fps_visible
 		if _minimap != null:
 			_minimap.visible = Settings.minimap_visible
+		_update_drive_mode()
 	)
 
 
@@ -52,6 +56,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		Settings.fps_visible = not Settings.fps_visible
 		_fps_lbl.visible = Settings.fps_visible
 		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("drive_mode_toggle"):
+		Settings.drive_mode = "sport" if Settings.drive_mode != "sport" else "normal"
+		Settings.settings_changed.emit()
+		_update_drive_mode()
+		get_viewport().set_input_as_handled()
+
+
+func _update_drive_mode() -> void:
+	if _mode_lbl == null:
+		return
+	var dm: String = Settings.drive_mode
+	if dm == _last_drive_mode:
+		return
+	_last_drive_mode = dm
+	var sport: bool = dm == "sport"
+	_mode_lbl.text = "SPORT" if sport else "NORMAL"
+	_mode_lbl.add_theme_color_override("font_color", Color(1.0, 0.48, 0.14, 0.98) if sport else Color(0.84, 0.91, 0.98, 0.92))
 
 
 func _update_race() -> void:
@@ -121,6 +142,7 @@ func _process(dt: float) -> void:
 	_ap_lbl.visible = autopilot_kmh > 0.0
 	if _ap_lbl.visible:
 		_ap_lbl.text = "AUTOPILOT  %d km/h" % roundi(autopilot_kmh)
+	_update_drive_mode()
 	_update_race()
 	_update_police()
 	if car == null:
@@ -235,6 +257,17 @@ func _build_ui() -> void:
 	_speedo.car = car
 	add_child(_speedo)
 
+	_mode_lbl = Label.new()
+	_mode_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_mode_lbl.add_theme_font_override("font", Speedo.F_NUM)
+	_mode_lbl.add_theme_font_size_override("font_size", 15)
+	_mode_lbl.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
+	_mode_lbl.add_theme_constant_override("outline_size", 3)
+	_mode_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.65))
+	_mode_lbl.add_theme_constant_override("shadow_offset_x", 1)
+	_mode_lbl.add_theme_constant_override("shadow_offset_y", 1)
+	add_child(_mode_lbl)
+
 	_minimap = Minimap.new()
 	_minimap.car = car
 	_minimap.police = police
@@ -251,6 +284,10 @@ func _layout() -> void:
 	var m: float = 16.0 * u
 	_speedo.set_ui_scale(u)
 	_speedo.position = size - _speedo.size - Vector2(m * 0.5, m * 0.5)
+	if _mode_lbl != null:
+		_mode_lbl.add_theme_font_size_override("font_size", roundi(15.0 * u))
+		_mode_lbl.size = Vector2(_speedo.size.x, 24.0 * u)
+		_mode_lbl.position = Vector2(_speedo.position.x, _speedo.position.y - 22.0 * u)
 	_minimap.set_ui_scale(u)
 	_minimap.position = Vector2(m * 0.5, size.y - _minimap.size.y - m * 0.5)
 	_gps.u = u

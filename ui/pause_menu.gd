@@ -174,6 +174,9 @@ func _sync_from_settings() -> void:
 				var modes: PackedStringArray = ["clear", "overcast", "rain"]
 				var mi: int = modes.find(str(v))
 				(ctrl as OptionButton).selected = maxi(mi, 0)
+			elif k == "drive_mode":
+				var di: int = DRIVE_MODE_IDS.find(str(v))
+				(ctrl as OptionButton).selected = di if di >= 0 else 0
 			elif k == "traffic_density" or k == "pedestrian_density":
 				var ti: int = TRAFFIC_IDS.find(str(v))
 				(ctrl as OptionButton).selected = ti if ti >= 0 else 1
@@ -380,6 +383,8 @@ const MAP_LABELS: PackedStringArray = ["Horizon Triland", "Lofoten, Norway"]
 const MAP_IDS: PackedStringArray = ["triland", "lofoten"]
 const TRAFFIC_LABELS: PackedStringArray = ["Off", "Low", "Normal"]
 const TRAFFIC_IDS: PackedStringArray = ["off", "low", "normal"]
+const DRIVE_MODE_LABELS: PackedStringArray = ["Normal", "Sport"]
+const DRIVE_MODE_IDS: PackedStringArray = ["normal", "sport"]
 
 
 func _build_gameplay_tab() -> void:
@@ -433,6 +438,14 @@ func _build_gameplay_tab() -> void:
 	mopt.item_selected.connect(func(idx: int) -> void: _set_setting("map_id", MAP_IDS[idx]))
 	mrow.add_child(mopt)
 	_ctrls["map_id"] = mopt
+	var dmrow := _row(vb, "Drive Mode", "Normal = calmer power & cruise  |  Sport = +20%% power & faster autopilot (%s toggles)" % Settings.key_hint("drive_mode_toggle"))
+	var dmopt := OptionButton.new()
+	for dl: String in DRIVE_MODE_LABELS:
+		dmopt.add_item(dl)
+	dmopt.custom_minimum_size.x = 220.0
+	dmopt.item_selected.connect(func(idx: int) -> void: _set_setting("drive_mode", DRIVE_MODE_IDS[idx]))
+	dmrow.add_child(dmopt)
+	_ctrls["drive_mode"] = dmopt
 	var arow := _row(vb, "Autopilot max speed", "Top speed for player autopilot (Autopilot key toggles; steering / pedals take over).")
 	var aopt := OptionButton.new()
 	for kmh: int in range(30, 201, 10):
