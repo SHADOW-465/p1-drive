@@ -62,6 +62,8 @@ func _process(dt: float) -> void:
 	if shot != "" and not _shot_done and t >= float(Settings.arg_value("--png_at", str(WARMUP + SECONDS * 0.5))):
 		_shot_done = true
 		get_viewport().get_texture().get_image().save_png(shot)
+		var cg: Camera3D = get_viewport().get_camera_3d()
+		print("SHOT %.0f km/h car_pitch %.2f deg cam_pitch %.2f deg fov %.1f" % [car.speed_kmh, rad_to_deg(asin(-car.global_basis.z.y)), rad_to_deg(asin(-cg.global_basis.z.y)), cg.fov])
 	if t < WARMUP:
 		return
 	ft.append(dt)

@@ -43,11 +43,13 @@ func _ready() -> void:
 	add_child(_overlay)
 	if model_interior:
 		_adopt_model_wheel()
+	elif _cfg.has("gt_cabin"):
+		_build_gt_cabin(_cfg["gt_cabin"])
 	else:
 		_build_p1_interior()
 		_build_p1_wheel()
 	_build_cluster()
-	if not model_interior:
+	if not model_interior and not _cfg.has("gt_cabin"):
 		_build_iris()
 	_build_mirrors()
 	# Car-layer fill only. GLB cabins already have their own shading; a strong lamp blows the headliner out.
@@ -197,6 +199,103 @@ func _build_p1_wheel() -> void:
 	pmi.mesh = pad.mesh(P1Interior.material("alu"))
 	pmi.layers = 2
 	_mount.add_child(pmi)
+
+
+static func _col(d: Dictionary, key: String, def: Color) -> Color:
+	var a: Array = d.get(key, [])
+	return Color(float(a[0]), float(a[1]), float(a[2])) if a.size() >= 3 else def
+
+
+## Simple code-built GT cabin for a model with no interior (Bentley): leather dash top, wood fascia with round vents
+## and a clock, analog binnacle, centre console, door cards, seats, headliner and a round three-spoke wheel.
+## Boxes only; extents and colours come from the cars.json "gt_cabin" block.
+func _build_gt_cabin(g: Dictionary) -> void:
+	var c_lea: Color = _col(g, "leather", Color(0.03, 0.022, 0.018))
+	var c_hide: Color = _col(g, "hide", Color(0.35, 0.2, 0.11))
+	var c_wood: Color = _col(g, "wood", Color(0.12, 0.045, 0.018))
+	var c_roof: Color = _col(g, "roof", Color(0.45, 0.38, 0.3))
+	var c_alu := Color(0.36, 0.35, 0.33)
+	var w: float = float(g.get("half_w", 0.7))
+	var dy: float = float(g.get("dash_y", 0.92))  # dash top at the fascia
+	var dz: float = float(g.get("dash_z", -0.46))  # fascia face
+	var fy: float = float(g.get("floor_y", 0.3))
+	var sz: float = float(g.get("seat_z", 0.5))  # seat cushion centre
+	var lea := MeshBuilder.new()
+	var hide := MeshBuilder.new()
+	var wood := MeshBuilder.new()
+	var alu := MeshBuilder.new()
+	var flr := MeshBuilder.new()
+	# dash: leather top sloping down to the windscreen, leather roll, wood band, leather knee roll
+	lea.box(Transform3D(Basis(Vector3.RIGHT, -0.18), Vector3(0.0, dy - 0.05, dz - 0.22)), Vector3(w * 2.0, 0.06, 0.48), c_lea)
+	lea.box(Transform3D(Basis.IDENTITY, Vector3(0.0, dy - 0.02, dz + 0.01)), Vector3(w * 2.0, 0.05, 0.07), c_lea)
+	wood.box(Transform3D(Basis.IDENTITY, Vector3(0.0, dy - 0.14, dz)), Vector3(w * 2.0, 0.18, 0.04), c_wood)
+	lea.box(Transform3D(Basis.IDENTITY, Vector3(0.0, dy - 0.33, dz + 0.05)), Vector3(w * 2.0, 0.2, 0.12), c_lea)
+	# bullseye vents (two centre, one each end) and the centre clock
+	for vx: float in [-0.09, 0.09, -(w - 0.12), w - 0.12]:
+		alu.ellipsoid(Vector3(vx, dy - 0.14, dz + 0.025), Vector3(0.042, 0.042, 0.014), c_alu)
+		lea.ellipsoid(Vector3(vx, dy - 0.14, dz + 0.033), Vector3(0.03, 0.03, 0.01), c_lea)
+	alu.ellipsoid(Vector3(0.0, dy - 0.3, dz + 0.11), Vector3(0.04, 0.04, 0.012), c_alu)
+	hide.ellipsoid(Vector3(0.0, dy - 0.3, dz + 0.118), Vector3(0.032, 0.032, 0.008), Color(0.8, 0.76, 0.68))
+	# binnacle around the analog cluster: back plate and a hood over it
+	var cp: Vector3 = _v3(_cfg.get("cluster_pos", [-0.36, 0.85, -0.6]))
+	var csz: Array = _cfg.get("cluster_size", [0.26, 0.09])
+	var bt := Basis(Vector3.RIGHT, deg_to_rad(float(_cfg.get("cluster_tilt", -10.0))))
+	lea.box(Transform3D(bt, cp + bt * Vector3(0.0, 0.0, -0.02)), Vector3(float(csz[0]) + 0.06, float(csz[1]) + 0.05, 0.06), c_lea)
+	lea.box(Transform3D(bt, cp + bt * Vector3(0.0, float(csz[1]) * 0.5 + 0.03, 0.03)), Vector3(float(csz[0]) + 0.08, 0.025, 0.12), c_lea)
+	# centre console with a wood top and the gear selector
+	var ct: float = fy + 0.24
+	lea.box(Transform3D(Basis.IDENTITY, Vector3(0.0, (fy + ct) * 0.5, (dz + sz + 0.3) * 0.5)), Vector3(0.28, ct - fy, sz + 0.3 - dz), c_lea)
+	wood.box(Transform3D(Basis.IDENTITY, Vector3(0.0, ct + 0.006, (dz + sz) * 0.5)), Vector3(0.22, 0.012, (sz - dz) * 0.8), c_wood)
+	alu.ellipsoid(Vector3(0.0, ct + 0.05, dz + 0.42), Vector3(0.026, 0.045, 0.036), c_alu)
+	# centre stack: wood, from the fascia down to the console
+	wood.box(Transform3D(Basis(Vector3.RIGHT, 0.35), Vector3(0.0, (dy - 0.24 + ct) * 0.5, dz + 0.14)), Vector3(0.3, dy - 0.24 - ct + 0.06, 0.05), c_wood)
+	# door cards: hide panel, leather top cap, wood strip
+	for sx: float in [-1.0, 1.0]:
+		hide.box(Transform3D(Basis.IDENTITY, Vector3(sx * (w + 0.03), fy + 0.36, dz + 0.65)), Vector3(0.06, 0.72, 1.5), c_hide)
+		lea.box(Transform3D(Basis.IDENTITY, Vector3(sx * (w + 0.0), dy + 0.04, dz + 0.65)), Vector3(0.1, 0.04, 1.5), c_lea)
+		wood.box(Transform3D(Basis.IDENTITY, Vector3(sx * (w - 0.005), dy - 0.08, dz + 0.65)), Vector3(0.012, 0.035, 1.2), c_wood)
+		# seats: cushion and reclined back
+		hide.box(Transform3D(Basis.IDENTITY, Vector3(sx * 0.37, fy + 0.13, sz)), Vector3(0.5, 0.12, 0.52), c_hide)
+		hide.box(Transform3D(Basis(Vector3.RIGHT, -0.3), Vector3(sx * 0.37, fy + 0.48, sz + 0.34)), Vector3(0.5, 0.68, 0.12), c_hide)
+	flr.box(Transform3D(Basis.IDENTITY, Vector3(0.0, fy, dz + 0.65)), Vector3(w * 2.0, 0.02, 1.7), Color(0.04, 0.035, 0.03))
+	if g.has("roof_y"):  # headliner: the body shell is single-sided, so from inside the roof is see-through
+		var ry: float = float(g["roof_y"])
+		var rz0: float = float(g.get("roof_z", 0.6)) - float(g.get("roof_len", 1.2)) * 0.5
+		hide.box(Transform3D(Basis.IDENTITY, Vector3(0.0, ry, rz0 + float(g.get("roof_len", 1.2)) * 0.5)), Vector3(w * 2.0 + 0.1, 0.03, float(g.get("roof_len", 1.2))), c_roof)
+		for sx: float in [-1.0, 1.0]:  # A-pillars from the dash ends up to the header
+			P1Interior.tube(lea, PackedVector3Array([Vector3(sx * w, dy + 0.03, dz - 0.2), Vector3(sx * (w - 0.06), ry - 0.01, rz0)]), 0.035, c_lea, false, 8)
+	for md: Dictionary in _cfg.get("mirrors", []):  # rear-view mirror housing behind the live glass
+		if str(md.get("name", "")) == "rear":
+			var mn: Vector3 = _v3(md["normal"]).normalized()
+			var ms: Array = md["size"]
+			lea.box(Transform3D(Basis.looking_at(-mn, Vector3.UP), _v3(md["pos"]) - mn * 0.012), Vector3(float(ms[0]) + 0.02, float(ms[1]) + 0.02, 0.02), c_lea)
+	for pair: Array in [[lea, "lea"], [hide, "lea"], [wood, "lea"], [alu, "alu"], [flr, "alc"]]:
+		var mi := MeshInstance3D.new()
+		mi.name = "GtCabin_" + str(pair[1])
+		mi.mesh = (pair[0] as MeshBuilder).mesh(P1Interior.material(pair[1]))
+		mi.layers = 2
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+	# round three-spoke wheel: leather rim, brushed spokes, leather boss with an accent badge
+	_make_mount(_v3(_cfg.get("wheel_pos", [-0.36, 0.78, -0.2])), float(_cfg.get("wheel_tilt", 22.0)))
+	var wl := MeshBuilder.new()
+	var wa := MeshBuilder.new()
+	var wb := MeshBuilder.new()
+	var rim := PackedVector3Array()
+	for i: int in 48:
+		rim.append(Vector3(sin(TAU * i / 48.0), cos(TAU * i / 48.0), 0.0) * 0.185)
+	P1Interior.tube(wl, rim, 0.016, c_lea, true, 10)
+	for sx: float in [-1.0, 1.0]:
+		wa.box(Transform3D(Basis.IDENTITY, Vector3(sx * 0.115, 0.0, -0.01)), Vector3(0.14, 0.036, 0.012), c_alu)
+	wa.box(Transform3D(Basis.IDENTITY, Vector3(0.0, -0.115, -0.01)), Vector3(0.04, 0.14, 0.012), c_alu)
+	wl.ellipsoid(Vector3(0.0, 0.0, 0.0), Vector3(0.068, 0.062, 0.03), c_lea)
+	wb.ellipsoid(Vector3(0.0, 0.0, 0.028), Vector3(0.026, 0.018, 0.005), _accent)
+	for pair: Array in [[wl, "plastic"], [wa, "alu"], [wb, "accent"]]:  # matte rim: the clearcoat leather read as chrome
+		var mi := MeshInstance3D.new()
+		mi.mesh = (pair[0] as MeshBuilder).mesh(P1Interior.material(pair[1]))
+		mi.layers = 2
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_wheel_pivot.add_child(mi)
 
 
 func _build_cluster() -> void:

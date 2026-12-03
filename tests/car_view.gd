@@ -59,6 +59,11 @@ func _ready() -> void:
 		cam.near = 0.035
 		car.in_steer = float(Settings.arg_value("--steer", "0"))
 	await get_tree().create_timer(0.6).timeout
+	if Settings.has_arg("--eye") and Settings.arg_value("--pos", "") == "":  # re-place after the car settled on its springs (~0.2 m): the game eye is car-local
+		cam.global_transform = car.global_transform * Transform3D(Basis.from_euler(cam.rotation), car.cockpit_cam)
+		cam.reset_physics_interpolation()
+		await get_tree().process_frame  # the saved image is the last rendered frame
+		await get_tree().process_frame
 	if Settings.arg_value("--probe", "") != "":  # --probe=KeyA,KeyB: print car-space AABBs of meshes whose ancestor names match
 		var keys: PackedStringArray = Settings.arg_value("--probe", "").split(",")
 		var inv: Transform3D = car.global_transform.affine_inverse()
