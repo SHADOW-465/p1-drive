@@ -1,7 +1,8 @@
 class_name PoliceCar
 extends Node3D
-## Kinematic police cruiser: Kenney Car Kit police.glb (CC0, baked by tools/bake_traffic_meshes.gd) whose own
-## roof lightbar faces flash red/blue (real_mesh(); cruiser_mesh() is the ~524-tri procedural fallback),
+## Kinematic police cruiser: real supercar mesh (Bentley EXP 10 Speed 6 or McLaren 600LT) built at
+## runtime by TrafficMesh.build_real_car_mesh() in dark interceptor paint + small flashing roof lightbar
+## (real_mesh(); cruiser_mesh() is the ~524-tri procedural fallback if assets_nc is absent),
 ## RoadGraph A* pursuit via GpsRoute._solve(), lane-staying intercept, aggressive rubber-banding (<= 4 m lateral),
 ## and CharacterBody3D move_and_slide() wall/barrier collision + thin-wall ray/rotation guards.
 
@@ -14,7 +15,7 @@ const PLAYER_ENV_LAT: float = 2.45
 const PEER_SEP_M: float = 6.0
 const RUBBER_BAND_MIN: float = 1.15
 const RUBBER_BAND_MAX: float = 1.48
-const CAR_HALF_W: float = 1.1  # baked Kenney police is 2.1 m wide
+const CAR_HALF_W: float = 1.1  # real Bentley/600LT is ~2.1-2.2 m wide
 const MEDIAN_HALF_W: float = 0.35  # clears 0.30 m half-width New Jersey concrete barrier base
 const MAX_LATERAL_M: float = 4.0  # never leave the road spline by more than ~4 m laterally
 
@@ -22,7 +23,8 @@ const MAX_LATERAL_M: float = 4.0  # never leave the road spline by more than ~4 
 const HEAT_BASE_SPEED: PackedFloat32Array = [32.0, 38.0, 44.0]
 const HEAT_MAX_SPEED: PackedFloat32Array = [72.0, 82.0, 92.0]
 
-const POLICE_MESH: String = "res://assets/models/cc0_cars/baked/police.res"
+const POLICE_CAR_IDS: PackedStringArray = ["bentley_exp10_speed6", "mclaren_600lt"]
+const POLICE_PAINT: Color = Color(0.04, 0.055, 0.085)
 
 static var _cruiser_mesh: ArrayMesh = null
 static var _real_mesh: ArrayMesh = null
@@ -81,21 +83,20 @@ static func cruiser_mesh() -> ArrayMesh:
 	return _cruiser_mesh
 
 
-## Kenney police car; its own "lightbar" surface (red/blue roof faces) gets the shared flashing material.
-## Falls back to cruiser_mesh().
+## Real police interceptor (Bentley EXP 10 Speed 6 or McLaren 600LT) in dark metallic paint +
+## sleek roof lightbar using the shared flashing material. Falls back to cruiser_mesh().
 static func real_mesh() -> ArrayMesh:
 	if _real_mesh != null:
 		return _real_mesh
-	if not ResourceLoader.exists(POLICE_MESH):
-		push_warning("PoliceCar: baked police mesh missing, using the procedural cruiser")
-		_real_mesh = cruiser_mesh()
-		return _real_mesh
-	_real_mesh = (load(POLICE_MESH) as ArrayMesh).duplicate() as ArrayMesh
 	if _lightbar_mat == null:
 		cruiser_mesh()  # creates the shared flashing lightbar material
-	for si: int in _real_mesh.get_surface_count():
-		if _real_mesh.surface_get_name(si) == "lightbar":
-			_real_mesh.surface_set_material(si, _lightbar_mat)
+	for id: String in POLICE_CAR_IDS:
+		var m: ArrayMesh = TrafficMesh.build_real_car_mesh(id, POLICE_PAINT, true, _lightbar_mat, true)
+		if m != null and m.get_surface_count() > 0:
+			_real_mesh = m
+			return _real_mesh
+	push_warning("PoliceCar: real car assets missing, using the procedural cruiser")
+	_real_mesh = cruiser_mesh()
 	return _real_mesh
 
 

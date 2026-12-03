@@ -1,7 +1,7 @@
 class_name PoliceManager
 extends Node3D
 ## City Racing (2008) style police chase manager:
-## - Heat 0..3, hard cap 3 kinematic cruisers (2 draw calls total via shared MultiMeshInstance3D)
+## - Heat 0..3, cap 2 real-car cruisers on low/medium (3 on high) via shared MultiMeshInstance3D
 ## - Heat 1 on speeding > 180 km/h for 4 s in CITY zone OR --heat=1
 ## - Heat 2 after 30 s or ram; Heat 3 max
 ## - Busted: cruiser < 12 m and player < 12 km/h for 3 s -> fine $500*heat, respawn, heat 0
@@ -13,6 +13,7 @@ signal escaped(heat_level: int, bonus_amount: int)
 
 const MAX_HEAT: int = 3
 const MAX_CRUISERS: int = 3
+const MEDIUM_MAX_CRUISERS: int = 2
 const SPEED_LIMIT_KMH: float = 180.0
 const SPEED_TRIGGER_S: float = 4.0
 const ESCALATE_S: float = 30.0
@@ -93,10 +94,20 @@ func _init_multimesh() -> void:
 	add_child(_cruiser_mmi)
 
 
+func _max_cruisers() -> int:
+	return MAX_CRUISERS if Settings.is_high() else MEDIUM_MAX_CRUISERS
+
+
 func reconfigure() -> void:
 	if _cruiser_mmi == null:
 		return
 	_cruiser_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if Settings.is_high() else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var lim: int = _max_cruisers()
+	while _cruisers.size() > lim:
+		var old: PoliceCar = _cruisers.pop_back()
+		if is_instance_valid(old):
+			old.queue_free()
+	_sync_multimesh()
 
 
 func active_count() -> int:
@@ -140,7 +151,7 @@ func set_heat(level: int) -> void:
 	if changed:
 		heat_changed.emit(heat)
 	# Trim excess cruisers if heat lowered
-	while _cruisers.size() > mini(heat, MAX_CRUISERS):
+	while _cruisers.size() > mini(heat, _max_cruisers()):
 		var old: PoliceCar = _cruisers.pop_back()
 		if is_instance_valid(old):
 			old.queue_free()
@@ -244,8 +255,8 @@ func _physics_process(dt: float) -> void:
 			speeding_timer = maxf(speeding_timer - dt * 1.5, 0.0)
 		return
 
-	# Ensure target cruiser count (1..3, hard cap MAX_CRUISERS) unless currently escaping
-	var want_cruisers: int = mini(heat, MAX_CRUISERS)
+	# Ensure target cruiser count (1..2 on low/medium, 1..3 on high) unless currently escaping
+	var want_cruisers: int = mini(heat, _max_cruisers())
 	if _cruisers.size() < want_cruisers and escape_timer <= 0.0:
 		_spawn_cool -= dt
 		if _spawn_cool <= 0.0:
@@ -332,7 +343,7 @@ func _trigger_escaped() -> void:
 
 
 func _spawn_cruiser(player_w: Vector3, player_fwd: Vector3, player_speed: float, p_edge: int, p_idx: int) -> bool:
-	if _cruisers.size() >= MAX_CRUISERS:
+	if _cruisers.size() >= _max_cruisers():
 		return false
 	var min_sq: float = SPAWN_MIN * SPAWN_MIN
 	var max_sq: float = SPAWN_MAX * SPAWN_MAX
@@ -451,10 +462,15 @@ func _sync_multimesh() -> void:
 		return
 	var mm: MultiMesh = _cruiser_mmi.multimesh
 	var vis: int = 0
+	var bounds := AABB()
 	for pc: PoliceCar in _cruisers:
 		if not is_instance_valid(pc) or vis >= MAX_CRUISERS:
 			continue
 		mm.set_instance_transform(vis, pc.local_xf)
+		var b := AABB(pc.local_xf.origin - Vector3(4.0, 2.0, 4.0), Vector3(8.0, 5.0, 8.0))
+		bounds = b if vis == 0 else bounds.merge(b)
 		vis += 1
 	mm.visible_instance_count = vis
 	_cruiser_mmi.visible = vis > 0
+	if vis > 0:
+		_cruiser_mmi.custom_aabb = bounds

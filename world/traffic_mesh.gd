@@ -1,12 +1,14 @@
 class_name TrafficMesh
 extends RefCounted
-## NPC traffic meshes: Kenney Car Kit (CC0) cars baked to ~2k tris by tools/bake_traffic_meshes.gd
-## (wheels baked in, faces -Z, tyres at y = 0). Surface "paint" (vertex_color_use_as_albedo) is tinted by the
-## MultiMesh instance colour; "trim" keeps the Kenney colormap texture (taxi is all trim). car_meshes() falls back to the
-## low-poly procedural sedan ArrayMesh (~436 tris, 2 materials, wheels baked in) and
-## contact-shadow quad for pooled MultiMesh NPC traffic. Faces -Z, tires rest at y = 0.
-## Surface 0 uses vertex_color_use_as_albedo so MultiMesh.use_colors tints body paint only;
-## Surface 1 (tinted glass, wheels, grilles) keeps its own dark charcoal material.
+## NPC traffic & police meshes built at runtime from the real player GLB/FBX supercars in
+## data/cars.json (mclaren_p1_vecarz, mclaren_600lt, koenigsegg_gemera, bentley_exp10_speed6).
+## Exterior geometry (body, bumpers, splitters, lights, grilles, wheels) is kept intact with
+## zero decimation; interior-only meshes are omitted behind dark glossy tinted cabin glass.
+## Faces -Z, tyres rest at y = 0, origin centred in X/Z. Surface named "paint" can be overridden
+## per TrafficManager slot with shared clearcoat metallic paint materials without touching any
+## other PBR surface. sedan_mesh() remains as the ~436-tri procedural fallback if assets_nc is absent.
+
+const CARS_JSON: String = "res://data/cars.json"
 
 const COLORS: PackedColorArray = [
 	Color(0.86, 0.87, 0.89),  # Alpine White
@@ -19,31 +21,432 @@ const COLORS: PackedColorArray = [
 	Color(0.82, 0.32, 0.05),  # Burnt Orange
 ]
 
-## Baked from assets/models/cc0_cars/*.glb (re-run tools/bake_traffic_meshes.gd after changing a model)
-const CAR_MESHES: PackedStringArray = [
-	"res://assets/models/cc0_cars/baked/sedan.res",
-	"res://assets/models/cc0_cars/baked/taxi.res",
-	"res://assets/models/cc0_cars/baked/suv.res",
-	"res://assets/models/cc0_cars/baked/hatchback-sports.res",
-	"res://assets/models/cc0_cars/baked/van.res",
-	"res://assets/models/cc0_cars/baked/sedan-sports.res",
+const REAL_CAR_IDS: PackedStringArray = [
+	"mclaren_p1_vecarz",
+	"mclaren_600lt",
+	"koenigsegg_gemera",
+	"bentley_exp10_speed6",
 ]
 
 static var _sedan_mesh: ArrayMesh = null
 static var _shadow_mesh: PlaneMesh = null
 static var _car_meshes: Array[ArrayMesh] = []
+static var _paint_mats: Array[StandardMaterial3D] = []
+static var _car_defs: Dictionary = {}
+
+
+static func _get_car_def(id: String) -> Dictionary:
+	if _car_defs.is_empty() and FileAccess.file_exists(CARS_JSON):
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(CARS_JSON))
+		if parsed is Dictionary:
+			for d: Variant in (parsed as Dictionary).get("cars", []):
+				if d is Dictionary and (d as Dictionary).has("id"):
+					_car_defs[str((d as Dictionary)["id"])] = d
+	return _car_defs.get(id, {}) as Dictionary
 
 
 static func car_meshes() -> Array[ArrayMesh]:
 	if not _car_meshes.is_empty():
 		return _car_meshes
-	for p: String in CAR_MESHES:
-		if ResourceLoader.exists(p):
-			_car_meshes.append(load(p) as ArrayMesh)
+	for id: String in REAL_CAR_IDS:
+		var m: ArrayMesh = build_real_car_mesh(id)
+		if m != null and m.get_surface_count() > 0:
+			_car_meshes.append(m)
 	if _car_meshes.is_empty():
-		push_warning("TrafficMesh: baked car meshes missing, using the procedural sedan")
+		push_warning("TrafficMesh: real car assets missing, using the procedural sedan")
 		_car_meshes.append(sedan_mesh())
 	return _car_meshes
+
+
+static func paint_materials() -> Array[StandardMaterial3D]:
+	if not _paint_mats.is_empty():
+		return _paint_mats
+	for c: Color in COLORS:
+		_paint_mats.append(_make_paint_mat(c, false))
+	return _paint_mats
+
+
+static func paint_surface_index(m: ArrayMesh) -> int:
+	if m == null:
+		return -1
+	for si: int in m.get_surface_count():
+		if m.surface_get_name(si) == "paint":
+			return si
+	return -1
+
+
+## Build a full-exterior ArrayMesh at runtime from a real car GLB/FBX in data/cars.json.
+## Faces -Z, tyres flush on y = 0, centred in X/Z, all exterior PBR materials preserved.
+static func build_real_car_mesh(car_id: String, paint_override: Variant = null, add_lightbar: bool = false, lightbar_mat: Material = null, add_contact_shadow: bool = false) -> ArrayMesh:
+	var def: Dictionary = _get_car_def(car_id)
+	if def.is_empty() or not def.has("glb"):
+		return null
+	var glb_path: String = str(def["glb"])
+	if not ResourceLoader.exists(glb_path):
+		return null
+	var packed: PackedScene = load(glb_path) as PackedScene
+	if packed == null:
+		return null
+	var model: Node3D = packed.instantiate() as Node3D
+	if model == null:
+		return null
+	model.rotation.y = deg_to_rad(float(def.get("model_yaw_deg", 0.0)))
+
+	var hide_keys: Array = def.get("hide_match", [])
+	var meshes: Array[MeshInstance3D] = []
+	for n: Node in model.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi.mesh != null and not _group_matches(mi, model, hide_keys):
+			meshes.append(mi)
+	if meshes.is_empty():
+		model.free()
+		return null
+
+	# Exact vertex AABB in rotated model space so wheels touch y = 0 and length matches data/cars.json
+	var vbb := AABB()
+	var has_v: bool = false
+	for mi: MeshInstance3D in meshes:
+		var mxf: Transform3D = _rel_to_model(model, mi)
+		for si: int in mi.mesh.get_surface_count():
+			var arr: Array = mi.mesh.surface_get_arrays(si)
+			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			for p: Vector3 in verts:
+				var wp: Vector3 = mxf * p
+				if not has_v:
+					vbb = AABB(wp, Vector3.ZERO)
+					has_v = true
+				else:
+					vbb = vbb.expand(wp)
+	if not has_v or vbb.size.z < 1e-4:
+		model.free()
+		return null
+
+	var target_len: float = float(def.get("length", 4.6))
+	var s: float = target_len / vbb.size.z
+	var off := Vector3(-vbb.get_center().x, -vbb.position.y, -vbb.get_center().z)
+	var car_xf := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * s), off * s)
+	var car_w: float = vbb.size.x * s
+	var car_l: float = vbb.size.z * s
+
+	var head_mat: StandardMaterial3D = _make_glow(Color(0.96, 0.98, 1.0), 1.35)
+	var tail_mat: StandardMaterial3D = _make_glow(Color(1.0, 0.05, 0.02), 0.90)
+	var stop_mat: StandardMaterial3D = _make_glow(Color(0.35, 0.02, 0.01), 0.15)
+	var rev_mat: StandardMaterial3D = _make_glow(Color(0.75, 0.78, 0.82), 0.0)
+	var window_mat: StandardMaterial3D = _make_npc_window()
+	var clear_glass_mat: StandardMaterial3D = _make_clear_glass()
+	var black_paint_mat: StandardMaterial3D = _make_paint_mat(Color(0.05, 0.055, 0.065), false)
+	var default_paint_col: Color = Color(0.75, 0.77, 0.80)
+	if def.has("paint_color"):
+		var pc: Array = def["paint_color"]
+		default_paint_col = Color(float(pc[0]), float(pc[1]), float(pc[2]))
+	var paint_col: Color = paint_override as Color if paint_override is Color else default_paint_col
+	var paint_mat: StandardMaterial3D = _make_paint_mat(paint_col, paint_override is Color)
+
+	var head_keys: Array = def.get("head_match", [])
+	var tail_keys: Array = def.get("tail_match", [])
+	var rev_keys: Array = def.get("reverse_match", [])
+	var stop_keys: Array = def.get("brake_match", [])
+	var light_mats: Array = def.get("light_mats", ["Light_Max", "LightGlass_Red"])
+	var glass_mats: Array = def.get("glass_mats", ["Glass_Window"])
+	var paint_keys: Array = def.get("paint_match", [])
+
+	var mat_cache: Dictionary = {}
+	var groups: Dictionary = {}  # Material -> SurfaceTool
+	var paint_st := SurfaceTool.new()
+	paint_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var has_paint: bool = false
+
+	# Roof probe for optional police lightbar placement
+	var roof_max_y: float = -1e9
+	var roof_z_sum: float = 0.0
+	var roof_z_cnt: int = 0
+	if add_lightbar:
+		for mi: MeshInstance3D in meshes:
+			var full_xf: Transform3D = car_xf * _rel_to_model(model, mi)
+			for si: int in mi.mesh.get_surface_count():
+				var verts: PackedVector3Array = mi.mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+				for p: Vector3 in verts:
+					var wp: Vector3 = full_xf * p
+					if absf(wp.x) < 0.35 and wp.y > roof_max_y:
+						roof_max_y = wp.y
+		for mi: MeshInstance3D in meshes:
+			var full_xf: Transform3D = car_xf * _rel_to_model(model, mi)
+			for si: int in mi.mesh.get_surface_count():
+				var verts: PackedVector3Array = mi.mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+				for p: Vector3 in verts:
+					var wp: Vector3 = full_xf * p
+					if absf(wp.x) < 0.35 and wp.y > roof_max_y - 0.03:
+						roof_z_sum += wp.z
+						roof_z_cnt += 1
+
+	for mi: MeshInstance3D in meshes:
+		var full_xf: Transform3D = car_xf * _rel_to_model(model, mi)
+		var is_head: bool = _group_matches(mi, model, head_keys)
+		var is_tail: bool = _group_matches(mi, model, tail_keys)
+		var is_rev: bool = _group_matches(mi, model, rev_keys)
+		var is_stop: bool = _group_matches(mi, model, stop_keys)
+
+		for si: int in mi.mesh.get_surface_count():
+			var src: Material = mi.get_surface_override_material(si)
+			if src == null:
+				src = mi.mesh.surface_get_material(si)
+			var src_base := src as BaseMaterial3D
+			var nm: String = src_base.resource_name if src_base != null else ""
+
+			if _is_interior_mat(nm, def):
+				continue
+
+			var is_paint: bool = src_base != null and _name_in(nm, paint_keys) and not nm.contains("Black")
+			if is_paint:
+				if not (paint_override is Color) and not def.has("paint_color") and src_base.albedo_texture == null:
+					paint_mat.albedo_color = src_base.albedo_color
+				_append_paint_surface(paint_st, mi.mesh, si, full_xf)
+				has_paint = true
+				continue
+
+			var mat: Material = src
+			if (is_head or is_tail or is_rev or is_stop) and _name_in(nm, light_mats):
+				mat = head_mat if is_head else (tail_mat if is_tail else (rev_mat if is_rev else stop_mat))
+			elif src_base != null and _name_in(nm, glass_mats) and not nm.contains("Surround"):
+				mat = clear_glass_mat if nm.contains("Clear_Glass") else window_mat
+			elif src_base != null and _name_in(nm, paint_keys) and nm.contains("Black"):
+				mat = black_paint_mat
+			elif src_base != null:
+				if not mat_cache.has(nm):
+					var fixed: StandardMaterial3D = _fix_mat(src_base, nm, def)
+					mat_cache[nm] = fixed if fixed != null else src_base
+				mat = mat_cache[nm] as Material
+
+			if not groups.has(mat):
+				var st := SurfaceTool.new()
+				st.begin(Mesh.PRIMITIVE_TRIANGLES)
+				groups[mat] = st
+			(groups[mat] as SurfaceTool).append_from(mi.mesh, si, full_xf)
+
+	model.free()
+
+	var out := ArrayMesh.new()
+	if has_paint:
+		paint_st.index()
+		paint_st.commit(out)
+		var pi: int = out.get_surface_count() - 1
+		out.surface_set_material(pi, paint_mat)
+		out.surface_set_name(pi, "paint")
+
+	for mat: Variant in groups:
+		var st: SurfaceTool = groups[mat] as SurfaceTool
+		st.commit(out)
+		var si: int = out.get_surface_count() - 1
+		if mat is Material:
+			out.surface_set_material(si, mat as Material)
+
+	if add_lightbar and roof_max_y > 0.5:
+		var rz: float = (roof_z_sum / maxf(float(roof_z_cnt), 1.0)) if roof_z_cnt > 0 else 0.25
+		_append_police_lightbar(out, roof_max_y, rz, lightbar_mat)
+
+	if add_contact_shadow:
+		_append_contact_shadow(out, car_w, car_l)
+
+	return out
+
+
+static func _append_paint_surface(st: SurfaceTool, src_mesh: Mesh, si: int, xf: Transform3D) -> void:
+	var a: Array = src_mesh.surface_get_arrays(si)
+	var verts: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+	if verts.is_empty():
+		return
+	var norms: PackedVector3Array = a[Mesh.ARRAY_NORMAL] if a[Mesh.ARRAY_NORMAL] != null else PackedVector3Array()
+	var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+	var n_basis: Basis = xf.basis.inverse().transposed()
+	var flip: bool = xf.basis.determinant() < 0.0
+	var count: int = ix.size() if not ix.is_empty() else verts.size()
+	for k: int in range(0, count - 2, 3):
+		var i0: int = ix[k] if not ix.is_empty() else k
+		var i1: int = ix[k + (2 if flip else 1)] if not ix.is_empty() else k + (2 if flip else 1)
+		var i2: int = ix[k + (1 if flip else 2)] if not ix.is_empty() else k + (1 if flip else 2)
+		var p0: Vector3 = xf * verts[i0]
+		var p1: Vector3 = xf * verts[i1]
+		var p2: Vector3 = xf * verts[i2]
+		if not norms.is_empty():
+			st.set_normal((n_basis * norms[i0]).normalized())
+			st.add_vertex(p0)
+			st.set_normal((n_basis * norms[i1]).normalized())
+			st.add_vertex(p1)
+			st.set_normal((n_basis * norms[i2]).normalized())
+			st.add_vertex(p2)
+		else:
+			var fn: Vector3 = (p2 - p0).cross(p1 - p0).normalized()
+			st.set_normal(fn)
+			st.add_vertex(p0)
+			st.set_normal(fn)
+			st.add_vertex(p1)
+			st.set_normal(fn)
+			st.add_vertex(p2)
+
+
+static func _append_police_lightbar(out: ArrayMesh, roof_y: float, roof_z: float, lightbar_mat: Material) -> void:
+	# Sleek low-profile interceptor roof lightbar: dark housing + flush roof feet + red/white/blue LED pods
+	var bracket_mb := MeshBuilder.new()
+	var dark := Color(0.06, 0.07, 0.08)
+	var bar_z: float = roof_z - 0.06
+	# Mounting feet seated slightly into the roof curvature so there is never a floating gap
+	bracket_mb.box(Transform3D(Basis.IDENTITY, Vector3(-0.35, roof_y - 0.005, bar_z)), Vector3(0.09, 0.045, 0.14), dark)
+	bracket_mb.box(Transform3D(Basis.IDENTITY, Vector3(0.35, roof_y - 0.005, bar_z)), Vector3(0.09, 0.045, 0.14), dark)
+	# Slim main housing base
+	bracket_mb.box(Transform3D(Basis.IDENTITY, Vector3(0.0, roof_y + 0.015, bar_z)), Vector3(0.86, 0.026, 0.16), dark)
+	var bracket_mat := StandardMaterial3D.new()
+	bracket_mat.albedo_color = dark
+	bracket_mat.metallic = 0.25
+	bracket_mat.roughness = 0.45
+	_add_surface(out, bracket_mb, bracket_mat)
+	out.surface_set_name(out.get_surface_count() - 1, "lightbar_mount")
+
+	var light_mb := MeshBuilder.new()
+	var pod_y: float = roof_y + 0.050
+	light_mb.box(Transform3D(Basis.IDENTITY, Vector3(-0.24, pod_y, bar_z)), Vector3(0.34, 0.048, 0.145), Color(1.0, 0.06, 0.06))
+	light_mb.box(Transform3D(Basis.IDENTITY, Vector3(0.0, pod_y, bar_z)), Vector3(0.13, 0.044, 0.135), Color(0.96, 0.98, 1.0))
+	light_mb.box(Transform3D(Basis.IDENTITY, Vector3(0.24, pod_y, bar_z)), Vector3(0.34, 0.048, 0.145), Color(0.06, 0.32, 1.0))
+	var lmat: Material = lightbar_mat
+	if lmat == null:
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.vertex_color_use_as_albedo = true
+		m.disable_receive_shadows = true
+		m.albedo_color = Color(2.6, 0.32, 0.48)
+		lmat = m
+	_add_surface(out, light_mb, lmat)
+	out.surface_set_name(out.get_surface_count() - 1, "lightbar")
+
+
+static func _append_contact_shadow(out: ArrayMesh, car_w: float, car_l: float) -> void:
+	var sm: PlaneMesh = contact_shadow_mesh()
+	var hw: float = clampf(car_w * 0.56, 1.05, 1.35)
+	var hl: float = clampf(car_l * 0.54, 2.35, 2.85)
+	var y: float = 0.035
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([
+		Vector3(-hw, y, -hl),
+		Vector3(hw, y, -hl),
+		Vector3(hw, y, hl),
+		Vector3(-hw, y, hl),
+	])
+	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.UP, Vector3.UP, Vector3.UP, Vector3.UP])
+	arrays[Mesh.ARRAY_TEX_UV] = PackedVector2Array([Vector2(0.0, 0.0), Vector2(1.0, 0.0), Vector2(1.0, 1.0), Vector2(0.0, 1.0)])
+	arrays[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2, 0, 2, 3])
+	var si: int = out.get_surface_count()
+	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	out.surface_set_material(si, sm.material)
+	out.surface_set_name(si, "contact_shadow")
+
+
+static func _is_interior_mat(nm: String, def: Dictionary) -> bool:
+	if nm == "":
+		return false
+	if _name_in(nm, def.get("no_shadow_mats", [])):
+		return true
+	return nm.contains("Interior") or nm.contains("mM_Engine")
+
+
+static func _fix_mat(src: BaseMaterial3D, nm: String, def: Dictionary) -> StandardMaterial3D:
+	var o: Dictionary = def.get("mats", {}).get(nm, def.get("mats_default", {}))
+	if o.is_empty() or o.get("skip", false):
+		return null
+	var m := src.duplicate() as StandardMaterial3D
+	m.emission_enabled = bool(o.get("emit", false))
+	if o.get("opaque", false):
+		m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	m.roughness = float(o.get("rough", 0.6))
+	m.metallic = float(o.get("metal", 0.0))
+	m.albedo_color = Color(1.0, 1.0, 1.0) * float(o.get("tint", 1.0))
+	m.albedo_color.a = 1.0
+	if o.has("weave_m"):
+		m.uv1_triplanar = true
+		m.uv1_scale = Vector3.ONE / float(o["weave_m"])
+	var tex_dir: String = str(def.get("tex_dir", ""))
+	if o.has("nm") and tex_dir != "" and ResourceLoader.exists(tex_dir + str(o["nm"]) + ".png"):
+		m.normal_enabled = true
+		m.normal_texture = load(tex_dir + str(o["nm"]) + ".png") as Texture2D
+	if o.has("occ") and tex_dir != "" and ResourceLoader.exists(tex_dir + str(o["occ"]) + ".png"):
+		m.ao_enabled = true
+		m.ao_texture = load(tex_dir + str(o["occ"]) + ".png") as Texture2D
+		m.ao_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	return m
+
+
+static func _make_paint_mat(col: Color, dark_gloss: bool) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.metallic = 0.62 if dark_gloss else 0.55
+	m.metallic_specular = 0.75 if dark_gloss else 0.70
+	m.roughness = 0.22 if dark_gloss else 0.28
+	m.clearcoat_enabled = true
+	m.clearcoat = 1.0
+	m.clearcoat_roughness = 0.03 if dark_gloss else 0.04
+	return m
+
+
+static func _make_npc_window() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.025, 0.035, 0.05)
+	m.metallic = 0.25
+	m.metallic_specular = 1.0
+	m.roughness = 0.05
+	m.clearcoat_enabled = true
+	m.clearcoat = 1.0
+	m.clearcoat_roughness = 0.03
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+static func _make_clear_glass() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_color = Color(0.03, 0.045, 0.06, 0.28)
+	m.metallic_specular = 1.0
+	m.roughness = 0.03
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+static func _make_glow(col: Color, energy: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col * 0.5
+	m.roughness = 0.3
+	m.emission_enabled = energy > 0.0
+	m.emission = col
+	m.emission_energy_multiplier = energy
+	return m
+
+
+static func _rel_to_model(root: Node3D, n: Node3D) -> Transform3D:
+	var xf: Transform3D = n.transform
+	var p: Node = n.get_parent()
+	while p is Node3D and p != root:
+		xf = (p as Node3D).transform * xf
+		p = p.get_parent()
+	return root.transform * xf
+
+
+static func _group_matches(m: Node, root: Node, keys: Array) -> bool:
+	if keys.is_empty():
+		return false
+	var n: Node = m
+	while n != null and n != root:
+		for k: Variant in keys:
+			if String(n.name).contains(str(k)):
+				return true
+		n = n.get_parent()
+	return false
+
+
+static func _name_in(nm: String, keys: Array) -> bool:
+	if nm == "" or keys.is_empty():
+		return false
+	for k: Variant in keys:
+		if nm.contains(str(k)):
+			return true
+	return false
 
 
 static func sedan_mesh() -> ArrayMesh:
