@@ -11,6 +11,10 @@ const TREE_ATLAS_BARK_U: float = 0.667
 const CONIFER_GLB: String = "res://assets/models/nature/cc_by/coniferous_tree.glb"
 const CONIFER_MATS: Dictionary = {"material.002": 0, "material.001": 1, "material.005": -1, "material.003": -1}
 
+## The conifer trunk is 572 tris of cylinder rings; clustering it at this cell keeps the taper and bark texture.
+const CC0_DIR: String = "res://assets/models/nature/free_cc0/"
+const CONIFER_BARK_CELL: float = 0.14
+
 var _done: bool = false
 
 
@@ -37,8 +41,9 @@ func _process(_dt: float) -> bool:
 		quit(0)
 		return true
 
-	_bake_glb_tree(CONIFER_GLB, "tree_pine", 14.5, "", 2.0, CONIFER_MATS)  # taller variant of the same conifer
+	_bake_solid(CC0_DIR + "pine_quat_a.glb", "tree_pine", 14.5, 0.9, 3.4)  # CC0 low-poly pine, a different silhouette from the conifer
 	_bake_glb_tree(CONIFER_GLB, "tree_conifer", 12.0, "", 2.0, CONIFER_MATS)
+	_bake_solid(CC0_DIR + "palm_unused_quaternius.glb", "tree_palm", 9.0, 0.4, 1.3)  # CC0 Quaternius palm, one atlas surface
 	_bake_glb_tree("res://assets/models/staging/tree-lowpoly/source/Tree 1 and 2.fbx", "tree_oak", 9.5, "Tree 1", TREE_ATLAS_BARK_U)
 	_bake_ph_clump("res://assets/models/nature/shrub_03/shrub_03.gltf", "shrub", [0, 1], 1.35, 0.04, 0.14)
 	_bake_ph_clump("res://assets/models/nature/fern_02/fern_02.gltf", "fern", [0], 0.95, 0.03, 0.22)
@@ -86,12 +91,35 @@ func _bake_glb_tree(path: String, out_name: String, target_height: float, mesh_n
 	var b: AABB = _aabb(surfs)
 	var sc: float = target_height / maxf(b.size.y, 0.001)
 	_center_and_ground(surfs, sc)
-	var lod0 := _build_mesh([surfs[0], surfs[1]])
+	var lod0 := _build_mesh([_decimate(surfs[0], CONIFER_BARK_CELL if not mat_map.is_empty() else 0.0), surfs[1]])
 	var atlas: bool = bark_u_min < 1.0
 	var lod1 := _build_mesh([_decimate(surfs[0], 0.0 if atlas else 0.25), _decimate(surfs[1], 0.0 if atlas else 0.35)])
 	ResourceSaver.save(lod0, OUT_DIR.path_join("%s_lod0.res" % out_name))
 	ResourceSaver.save(lod1, OUT_DIR.path_join("%s_lod1.res" % out_name))
 	print("%s: lod0=%d tris, lod1=%d tris, size=%s, bark/foliage tris %d/%d" % [out_name, _tri_count(lod0), _tri_count(lod1), _aabb(surfs).size, (surfs[0]["i"] as PackedInt32Array).size() / 3, (surfs[1]["i"] as PackedInt32Array).size() / 3])
+
+
+## Bakes a CC0 GLB with flat colours or a palette atlas: wood materials -> surface 0, the rest -> surface 1, then
+## vertex-cluster LOD0 / LOD1 at lod0_cell / lod1_cell metres (after scaling to target_height). Empty surfaces are dropped.
+func _bake_solid(path: String, out_name: String, target_height: float, lod0_cell: float, lod1_cell: float) -> void:
+	var root: Node = (load(path) as PackedScene).instantiate()
+	var mis: Array[MeshInstance3D] = []
+	_collect(root, mis)
+	var surfs: Array[Dictionary] = [_empty_surf(), _empty_surf()]
+	for mi: MeshInstance3D in mis:
+		var xf: Transform3D = _rel_xf(root, mi)
+		for si: int in mi.mesh.get_surface_count():
+			var mat: Material = mi.get_active_material(si)
+			var nm: String = mat.resource_name.to_lower() if mat != null else ""
+			_append_surface(surfs[0 if ("wood" in nm or "bark" in nm) else 1], mi.mesh.surface_get_arrays(si), xf, Color.WHITE)
+	root.free()
+	var sc: float = target_height / maxf(_aabb(surfs).size.y, 0.001)
+	_center_and_ground(surfs, sc)
+	var lod0 := _build_mesh([_decimate(surfs[0], lod0_cell * 0.5), _decimate(surfs[1], lod0_cell)])
+	var lod1 := _build_mesh([_decimate(surfs[0], lod1_cell * 0.5), _decimate(surfs[1], lod1_cell)])
+	ResourceSaver.save(lod0, OUT_DIR.path_join("%s_lod0.res" % out_name))
+	ResourceSaver.save(lod1, OUT_DIR.path_join("%s_lod1.res" % out_name))
+	print("%s: lod0=%d tris, lod1=%d tris, size=%s, surfaces %d/%d" % [out_name, _tri_count(lod0), _tri_count(lod1), _aabb(surfs).size, lod0.get_surface_count(), lod1.get_surface_count()])
 
 
 func _bake_scots_pine() -> void:

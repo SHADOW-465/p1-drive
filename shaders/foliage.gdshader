@@ -26,9 +26,15 @@ uniform float fade_in_start = -10.0;
 uniform float fade_in_end = -5.0;
 uniform float fade_out_start = 420.0;
 uniform float fade_out_end = 460.0;
+// The engine culls a scatter chunk (256 m cell, scatter.gd) by its AABB centre with visibility ranges padded by the
+// band's margin, so a tree's distance is clamped to its chunk centre distance +- margin per band: no tree waits on a
+// LOD the engine already culled. Default margin 1e9: plain per-tree distance.
+uniform float fade_in_margin = 1e9;
+uniform float fade_out_margin = 1e9;
 
 varying vec3 inst_pos;
 varying float cam_dist;
+varying vec2 inst_dist;  // main camera to instance origin, clamped for the fade-in / fade-out band: one value per tree, equal for LOD0, LOD1 and the shadow pass
 
 float ign(vec2 p) {
 	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -50,18 +56,27 @@ void vertex() {
 	}
 	vec3 view_pos = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	cam_dist = length(view_pos);
+	// Chunk centre from the tree's cell: chunks tile a 256 m grid and origin shifts are whole 1024 m steps, so the grid
+	// holds in local space. ponytail: tree height stands in for the AABB centre height; scatter.gd CULL_SLACK covers it.
+	vec2 cell_c = (floor(world_origin.xz / 256.0) + 0.5) * 256.0;
+	vec3 lod_centre = vec3(cell_c.x, world_origin.y, cell_c.y);
+	float chunk_d = length(lod_centre - MAIN_CAM_INV_VIEW_MATRIX[3].xyz);
+	float tree_d = length(world_origin - MAIN_CAM_INV_VIEW_MATRIX[3].xyz);
+	inst_dist = vec2(clamp(tree_d, chunk_d - fade_in_margin, chunk_d + fade_in_margin), clamp(tree_d, chunk_d - fade_out_margin, chunk_d + fade_out_margin));
+	// Fully faded instance (outside this LOD's band): degenerate triangles, no fragments.
+	if ((fade_in_end > fade_in_start && inst_dist.x <= fade_in_start) || (fade_out_end > fade_out_start && inst_dist.y >= fade_out_end)) {
+		VERTEX = vec3(0.0);
+	}
 }
 
 void fragment() {
-	// Distance fade (dithered screen-door for zero-pop LOD & range fade)
-	float vis = 1.0;
-	if (fade_in_end > fade_in_start) {
-		vis *= smoothstep(fade_in_start, fade_in_end, cam_dist);
+	// Per-tree dithered crossfade: a fade-in keeps exactly the noise values the matching fade-out drops,
+	// so LOD0 and LOD1 over the same band cover every pixel once (no see-through, no double shimmer).
+	float noise = ign(FRAGCOORD.xy);
+	if (fade_in_end > fade_in_start && noise < 1.0 - smoothstep(fade_in_start, fade_in_end, inst_dist.x)) {
+		discard;
 	}
-	if (fade_out_end > fade_out_start) {
-		vis *= 1.0 - smoothstep(fade_out_start, fade_out_end, cam_dist);
-	}
-	if (vis < 0.999 && vis <= ign(FRAGCOORD.xy)) {
+	if (fade_out_end > fade_out_start && noise >= 1.0 - smoothstep(fade_out_start, fade_out_end, inst_dist.y)) {
 		discard;
 	}
 
