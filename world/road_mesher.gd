@@ -863,16 +863,16 @@ static func _emit_rim_apron(p0: Vector3, p1: Vector3, n0: Vector3, n1: Vector3, 
 	var sh_ok: bool = corridor_edge(sm.x, sm.z, y_lo_s, y_hi_s, 0.1, false, skip_edge) < 0
 	if sh_ok:
 		out.append_array([p0, s0, p1, s0, s1, p1])
-	if not ground:
-		return
 	var in0: Vector3 = s0 if sh_ok else p0
 	var in1: Vector3 = s1 if sh_ok else p1
 	var a0: Vector3 = in0 + d0 * APRON_W - Vector3(0.0, APRON_DROP, 0.0)
 	var a1: Vector3 = in1 + d1 * APRON_W - Vector3(0.0, APRON_DROP, 0.0)
-	if _append_apron_quad(-1, in0, in1, a0, a1, origin, out):
+	if ground and _append_apron_quad(-1, in0, in1, a0, a1, origin, out):
 		var b0: Vector3 = a0 + d0 * APRON_W2 - Vector3(0.0, APRON_DROP2, 0.0)
 		var b1: Vector3 = a1 + d1 * APRON_W2 - Vector3(0.0, APRON_DROP2, 0.0)
 		_append_apron_quad(-1, a0, a1, b0, b1, origin, out)
+	else:
+		_append_fascia(skip_edge, in0, in1, (d0 + d1) * 0.5, ground, origin, out)
 
 
 static func _in_tile(p: Vector3, tx: int, tz: int) -> bool:
@@ -1017,13 +1017,17 @@ static func _emit_slab(edge: int, a: int, b: int, stride: int, hw: float, origin
 				faces.append(prev_r)
 				faces.append(left)
 				faces.append(right)
-				if emit_apron:
-					if not cap_l and not prev_cap_l:
-						if _append_apron_quad(-1, prev_l, left, prev_al, al, origin, faces):
-							_append_apron_quad(-1, prev_al, al, prev_al2, al2, origin, faces)
-					if not cap_r and not prev_cap_r:
-						if _append_apron_quad(-1, prev_r, right, prev_ar, ar, origin, faces):
-							_append_apron_quad(-1, prev_ar, ar, prev_ar2, ar2, origin, faces)
+				if seam and lod == TileGen.FULL:
+					var ok_l: bool = emit_apron and not cap_l and not prev_cap_l and _append_apron_quad(-1, prev_l, left, prev_al, al, origin, faces)
+					var ok_r: bool = emit_apron and not cap_r and not prev_cap_r and _append_apron_quad(-1, prev_r, right, prev_ar, ar, origin, faces)
+					if ok_l:
+						_append_apron_quad(-1, prev_al, al, prev_al2, al2, origin, faces)
+					else:
+						_append_fascia(edge, prev_l, left, -frame[1], emit_apron, origin, faces)
+					if ok_r:
+						_append_apron_quad(-1, prev_ar, ar, prev_ar2, ar2, origin, faces)
+					else:
+						_append_fascia(edge, prev_r, right, frame[1], emit_apron, origin, faces)
 			prev_l = left
 			prev_r = right
 			prev_al = al
@@ -1039,17 +1043,36 @@ static func _append_apron_quad(skip_edge: int, in0: Vector3, in1: Vector3, out0:
 	# Skip folded/inverted apron quads on the inside of tight hairpin bends.
 	if (out1.x - out0.x) * (in1.x - in0.x) + (out1.z - out0.z) * (in1.z - in0.z) <= 0.0:
 		return false
-	var wm: Vector3 = (in0 + in1 + out0 + out1) * 0.25 + origin
-	var w0: Vector3 = out0 + origin
-	var w1: Vector3 = out1 + origin
-	var y_lo: float = minf(w0.y, w1.y)
-	var y_hi: float = maxf(in0.y, in1.y) + origin.y
-	if corridor_edge(wm.x, wm.z, y_lo, y_hi, 0.2, false, skip_edge) >= 0:
-		return false
-	if corridor_edge(w0.x, w0.z, y_lo, y_hi, 0.2, false, skip_edge) >= 0 or corridor_edge(w1.x, w1.z, y_lo, y_hi, 0.2, false, skip_edge) >= 0:
-		return false
+	# An apron tucked under another road's surface is hidden by that road's own collider (junction corners, crossing
+	# arms), so only a road at or below the apron (it would stand in that road's clearance) rejects it. Rejecting every
+	# corridor left junction corners with an open slab edge floating over the terrain catch net: the car went under it.
+	for w: Vector3 in [(in0 + in1 + out0 + out1) * 0.25, (in0 + out0) * 0.5, (in1 + out1) * 0.5, out0, out1]:
+		var p: Vector3 = w + origin
+		if _scan(p.x, p.z, p.y, p.y + 0.05, 0.2, false, skip_edge, false, 0.0).x >= 0.0:
+			return false
 	faces.append_array([in0, in1, out0, out0, in1, out1])
 	return true
+
+
+## Collider fascia hanging under a slab edge that got no sloped apron (capped dual-carriageway side, deck, ramp, rim span
+## whose apron was refused). The drawn deck edge is a 0.62 m fascia but the collider was a zero-thickness sheet, so a car
+## beside a low deck or ramp slid under it and was trapped "under the road". Ground roads hang deeper (the drop is buried
+## in the terrain bench). Never where another road lies below the edge (its clearance) or just lower beside it (a wall
+## in its lane).
+const FASCIA: float = 0.62
+const FASCIA_GROUND: float = 1.4
+
+
+static func _append_fascia(skip_edge: int, p0: Vector3, p1: Vector3, out: Vector3, ground: bool, origin: Vector3, faces: PackedVector3Array) -> void:
+	var depth: float = FASCIA_GROUND if ground else FASCIA
+	var o := Vector3(out.x, 0.0, out.z).normalized() * 0.3
+	var y_top: float = minf(p0.y, p1.y) + origin.y
+	for w: Vector3 in [p0 + o, p1 + o, (p0 + p1) * 0.5 + o]:
+		var p: Vector3 = w + origin
+		if _scan(p.x, p.z, y_top - depth, y_top - 0.05, 0.3, false, skip_edge, false, 0.0).x >= 0.0:
+			return
+	var d := Vector3(0.0, depth, 0.0)
+	faces.append_array([p0, p1, p0 - d, p0 - d, p1, p1 - d])
 
 
 static func _slab_corner(edge: int, i: int, origin: Vector3, hw: float, drop: float, side: float) -> Vector3:
