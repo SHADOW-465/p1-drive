@@ -169,7 +169,7 @@ func _sync_from_settings() -> void:
 			elif k == "map_id":
 				(ctrl as OptionButton).selected = maxi(MAP_IDS.find(str(v)), 0)
 			elif k == "autopilot_max_kmh":
-				(ctrl as OptionButton).selected = clampi(roundi((float(v) - 30.0) / 10.0), 0, 17)
+				(ctrl as OptionButton).selected = clampi(roundi((float(v) - 30.0) / 10.0), 0, 37)
 			elif k == "weather_mode":
 				var modes: PackedStringArray = ["clear", "overcast", "rain"]
 				var mi: int = modes.find(str(v))
@@ -446,9 +446,10 @@ func _build_gameplay_tab() -> void:
 	dmopt.item_selected.connect(func(idx: int) -> void: _set_setting("drive_mode", DRIVE_MODE_IDS[idx]))
 	dmrow.add_child(dmopt)
 	_ctrls["drive_mode"] = dmopt
+	_add_check(vb, "Police chases", "police_enabled")
 	var arow := _row(vb, "Autopilot max speed", "Top speed for player autopilot (Autopilot key toggles; steering / pedals take over).")
 	var aopt := OptionButton.new()
-	for kmh: int in range(30, 201, 10):
+	for kmh: int in range(30, 401, 10):
 		aopt.add_item("%d km/h" % kmh)
 	aopt.custom_minimum_size.x = 220.0
 	aopt.item_selected.connect(func(idx: int) -> void: _set_setting("autopilot_max_kmh", 30.0 + 10.0 * idx))

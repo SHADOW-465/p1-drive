@@ -16,6 +16,7 @@ const KEYS: Dictionary = {
 	"look_left": [KEY_Q], "look_right": [KEY_E],
 	"autopilot_toggle": [KEY_F6], "garage_interact": [KEY_F],  # E is Look Right
 	"drive_mode_toggle": [KEY_X], "race_cancel": [KEY_BACKSPACE],
+	"police_toggle": [KEY_F7],
 }
 ## Rebindable actions (keyboard only) in menu order. companion_toggle stays fixed: nothing handles it yet.
 const BIND_LABELS: Dictionary = {
@@ -26,6 +27,7 @@ const BIND_LABELS: Dictionary = {
 	"radio_prev": "Radio Previous", "radio_toggle": "Radio Play / Pause", "fps_toggle": "FPS Counter",
 	"pause": "Pause Menu", "garage_interact": "Garage (paint)",
 	"drive_mode_toggle": "Drive Mode", "race_cancel": "Cancel Race",
+	"police_toggle": "Police On / Off",
 }
 const PAD_BUTTONS: Dictionary = {
 	"handbrake": 0, "drs": 10, "camera_toggle": 3, "respawn": 4, "radio_next": 14,
@@ -124,6 +126,7 @@ var autopilot_max_kmh: float = 90.0
 var free_play: bool = true  # false: the Car dropdown lists only cars owned (Wallet)
 var traffic_density: String = "low"  # "off" | "low" | "normal"
 var pedestrian_density: String = "low"  # "off" | "low" | "normal" (TRAFFIC_DENSITIES)
+var police_enabled: bool = true  # F7 / pause: no chases when false
 
 var paint: Dictionary = {}  # car id -> {"color": Color, "matte": bool}; missing = the car's own colour
 var key_binds: Dictionary = {}  # BIND_LABELS action -> [primary, optional secondary] physical keycodes
@@ -218,7 +221,7 @@ func snapshot() -> Dictionary:
 		"sfx_vol": sfx_vol, "music_vol": music_vol, "steer_sensitivity": steer_sensitivity,
 		"countersteer_assist": countersteer_assist, "auto_headlights": auto_headlights,
 		"weather_mode": weather_mode, "companion_visible": companion_visible, "music_dir": music_dir, "car_id": car_id, "map_id": map_id, "free_play": free_play,
-		"autopilot_max_kmh": autopilot_max_kmh, "drive_mode": drive_mode, "traffic_density": traffic_density, "pedestrian_density": pedestrian_density, "key_binds": key_binds.duplicate(true),
+		"autopilot_max_kmh": autopilot_max_kmh, "drive_mode": drive_mode, "traffic_density": traffic_density, "pedestrian_density": pedestrian_density, "police_enabled": police_enabled, "key_binds": key_binds.duplicate(true),
 	}
 
 
@@ -350,7 +353,7 @@ func load_settings() -> void:
 					ks.append(int(k))
 		key_binds[a] = ks if not ks.is_empty() else (KEYS[a] as Array).duplicate()
 	apply_key_binds()
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "drive_mode", "autopilot_max_kmh", "free_play", "traffic_density", "pedestrian_density"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "drive_mode", "autopilot_max_kmh", "free_play", "traffic_density", "pedestrian_density", "police_enabled"]:
 		if cfg.has_section_key("gameplay", k):
 			set(k, cfg.get_value("gameplay", k))
 	drive_mode = str(cfg.get_value("gameplay", "drive_mode", "normal")).to_lower()
@@ -363,7 +366,7 @@ func load_settings() -> void:
 	if not TRAFFIC_DENSITIES.has(pedestrian_density):
 		pedestrian_density = "low"
 	if cfg.has_section_key("gameplay", "autopilot_max_kmh"):
-		autopilot_max_kmh = clampf(float(cfg.get_value("gameplay", "autopilot_max_kmh")), 30.0, 200.0)
+		autopilot_max_kmh = clampf(float(cfg.get_value("gameplay", "autopilot_max_kmh")), 30.0, 400.0)
 	if music_dir == "":
 		music_dir = _default_music_dir()
 	paint.clear()
@@ -385,7 +388,7 @@ func save_settings() -> void:
 		cfg.set_value("controls", k, get(k))
 	for a: String in key_binds:
 		cfg.set_value("controls", "key_" + a, key_binds[a])
-	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "drive_mode", "autopilot_max_kmh", "free_play", "traffic_density", "pedestrian_density"]:
+	for k: String in ["auto_headlights", "weather_mode", "companion_visible", "music_dir", "car_id", "map_id", "drive_mode", "autopilot_max_kmh", "free_play", "traffic_density", "pedestrian_density", "police_enabled"]:
 		cfg.set_value("gameplay", k, get(k))
 	for id: String in paint:
 		cfg.set_value("paint", id, [paint[id]["color"], paint[id]["matte"]])

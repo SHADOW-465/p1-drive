@@ -197,6 +197,10 @@ func _process(dt: float) -> void:
 func _physics_process(dt: float) -> void:
 	if car == null or not is_instance_valid(car) or RoadGraph.e_pts.is_empty():
 		return
+	if not Settings.police_enabled:
+		if heat > 0 or not _cruisers.is_empty():
+			clear_chase()
+		return
 	if car is RigidBody3D and (car as RigidBody3D).freeze:
 		return
 

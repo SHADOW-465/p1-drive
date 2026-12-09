@@ -65,6 +65,8 @@ func _ready() -> void:
 	car.freeze = true
 	car.teleport(spawn)
 	world.target = car
+	if OsmWorld.enabled:
+		add_child(T3dBridge.new(car))  # Terrain3D spike: clipmap ground + collision
 
 	rig = CameraRig.new()
 	rig.car = car
@@ -327,6 +329,10 @@ func _physics_process(dt: float) -> void:
 		_set_autopilot(_autopilot == null)
 		if _autopilot != null:
 			_autopilot.drive(car)
+	elif Input.is_action_just_pressed("police_toggle"):
+		Settings.police_enabled = not Settings.police_enabled
+		Settings.save_settings()
+		Settings.settings_changed.emit()
 	elif _autopilot != null:
 		_autopilot_step()
 
