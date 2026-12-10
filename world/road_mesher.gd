@@ -5,6 +5,7 @@ extends RefCounted
 ## props, and collider faces. Reads only RoadGraph & TerrainFn.
 
 const OFF: float = 0.35  # terrain sits this far below the road surface
+const CAP_OFF: float = 0.6  # every terrain vertex in a clear corridor (+1.5 cells) sits at least this far under it
 const VERGE_W: float = 2.5
 const VERGE_DROP: float = 0.6
 const SIDEWALK: float = 2.5
@@ -674,7 +675,7 @@ static func stamp(tx: int, tz: int, n: int, lod: int, h: PackedFloat32Array, col
 					var q: int = gz * m + gx + base
 					if dist < c_r:
 						var c_lat: float = clampf(dx * lerpf(rta.x, rtb.x, t) + dz * lerpf(rta.z, rtb.z, t), -c_hw, c_hw)
-						var c_y: float = a.y + (b.y - a.y) * t + c_lat * sin(lerpf(ba, bb, t)) - OFF
+						var c_y: float = a.y + (b.y - a.y) * t + c_lat * sin(lerpf(ba, bb, t)) - CAP_OFF
 						if c_y < cap[q - base]:
 							cap[q - base] = c_y
 					if dd < best[q] and dd < blend:
