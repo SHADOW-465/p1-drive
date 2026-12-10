@@ -419,6 +419,8 @@ static func self_check() -> String:
 		if absf(wsum - 1.0) > 0.001:
 			return "weights not normalized"
 	if OsmWorld.enabled:
+		if OsmWorld.DIR != OsmWorld.MAP_DIRS["triland"]:  # ranges below are Triland's (sea + Alps); other maps may be inland
+			return "" if hi > lo else "flat terrain: %f" % hi
 		if hi < 300.0 or hi > 1800.0:
 			return "mountain range off: max %f" % hi
 		if lo > 0.0 or lo < -40.0:

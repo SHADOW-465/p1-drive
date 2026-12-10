@@ -578,7 +578,8 @@ static func build(tx: int, tz: int, n: int, h: PackedFloat32Array, bw: PackedFlo
 						continue
 					var w: PackedFloat32Array = TerrainFn.biome_weights(ox + lx, oz + lz)
 					# Palms also line built-up beachfronts (Jumeirah-like: some CITY, strong COAST).
-					if w[TerrainFn.CITY] > (0.65 if type_i == PALM and w[TerrainFn.COAST] > 0.2 else 0.25):
+					# Open Cruise (UAE): palms also line town streets.
+					if w[TerrainFn.CITY] > (0.65 if type_i == PALM and (w[TerrainFn.COAST] > 0.2 or _cruise()) else 0.25):
 						continue
 					if (type_i == OAK or type_i == CONIFER or type_i == PINE) and _triland() and oz + lz > 2200.0 and not _in_tokyo(ox + lx, oz + lz) and w[TerrainFn.FOREST] < 0.35:
 						continue
@@ -694,9 +695,15 @@ static func _triland() -> bool:
 	return OsmWorld.DIR == OsmWorld.MAP_DIRS["triland"]
 
 
+static func _cruise() -> bool:
+	return OsmWorld.DIR == OsmWorld.MAP_DIRS["cruise"]
+
+
 ## Palms (CC0 Quaternius) on the COAST biome of Triland: Dubai (also the city beachfront and a few in the desert),
 ## Monaco, Shonan (Tokyo region, sparser). Also covers the gaps between region boxes: the Dubai shore near z 2400 sits there.
 static func _palm_prob(w: PackedFloat32Array, wx: float, wz: float) -> float:
+	if _cruise():  # UAE interior (no coast): date palms scattered over the gravel plain, denser in towns
+		return minf(w[TerrainFn.DESERT] * 0.045 + w[TerrainFn.CITY] * 0.55, 1.0)
 	if not _triland():
 		return 0.0
 	if _in_tokyo(wx, wz):
@@ -707,6 +714,8 @@ static func _palm_prob(w: PackedFloat32Array, wx: float, wz: float) -> float:
 
 
 static func _biome_prob(type_i: int, w: PackedFloat32Array, y: float) -> float:
+	if _cruise() and type_i != ROCK:  # UAE: no pines/oaks/ferns; arid scrub on plain and wadi slopes (palms: _palm_prob)
+		return (w[TerrainFn.DESERT] * 0.30 + w[TerrainFn.MOUNTAIN] * 0.22 + w[TerrainFn.CITY] * 0.10) if type_i == SHRUB else 0.0
 	match type_i:
 		SAKURA:
 			return w[TerrainFn.COUNTRY] * 0.22 + w[TerrainFn.HILLS] * 0.10 + w[TerrainFn.COAST] * 0.18

@@ -3,8 +3,8 @@ extends RefCounted
 ## Shared road-network simplification, region labels, and background topographic
 ## map texture baker for Minimap and FullMap (R6).
 
-static var WORLD_MIN: Vector2 = Vector2(-16800.0, -16800.0) if OsmWorld.enabled else Vector2(-18000.0, -10200.0)
-static var WORLD_MAX: Vector2 = Vector2(16800.0, 16800.0) if OsmWorld.enabled else Vector2(18000.0, 10200.0)
+static var WORLD_MIN: Vector2 = Vector2(OsmWorld.origin - 416.0, OsmWorld.origin - 416.0) if OsmWorld.enabled else Vector2(-18000.0, -10200.0)
+static var WORLD_MAX: Vector2 = Vector2(OsmWorld.origin + float(OsmWorld.n - 1) * OsmWorld.lattice + 416.0, OsmWorld.origin + float(OsmWorld.n - 1) * OsmWorld.lattice + 416.0) if OsmWorld.enabled else Vector2(18000.0, 10200.0)
 static var TEX_W: int = 640
 static var TEX_H: int = 640 if OsmWorld.enabled else 362
 
@@ -418,12 +418,20 @@ static func self_check() -> String:
 	if pts >= dense:
 		return "simplify did not drop points (%d >= %d)" % [pts, dense]
 	if OsmWorld.enabled:
-		if nearest_region_name(Vector2(10600.0, -2400.0)) != "TOKYO GINZA C1":
-			return "tokyo region"
-		if nearest_region_name(Vector2(-8200.0, -150.0)) != "MONACO":
-			return "monaco region"
-		if nearest_region_name(Vector2(-350.0, 5850.0)) != "DUBAI DOWNTOWN":
-			return "dubai region"
+		if OsmWorld.DIR == OsmWorld.MAP_DIRS["triland"]:
+			if nearest_region_name(Vector2(10600.0, -2400.0)) != "TOKYO GINZA C1":
+				return "tokyo region"
+			if nearest_region_name(Vector2(-8200.0, -150.0)) != "MONACO":
+				return "monaco region"
+			if nearest_region_name(Vector2(-350.0, 5850.0)) != "DUBAI DOWNTOWN":
+				return "dubai region"
+		elif OsmWorld.DIR == OsmWorld.MAP_DIRS["cruise"]:
+			if nearest_region_name(Vector2(2113.9, 9504.1)) != "KADRAH":  # E102 default spawn
+				return "cruise spawn region %s" % nearest_region_name(Vector2(2113.9, 9504.1))
+			if towns.is_empty():
+				return "cruise has no towns"
+		elif nearest_region_name(Vector2.ZERO) == "":
+			return "missing region name"
 	else:
 		if nearest_region_name(Vector2(5632.0, 5632.0)) != "Downtown City":
 			return "city region"
@@ -431,6 +439,6 @@ static func self_check() -> String:
 			return "hill pass region"
 		if nearest_region_name(Vector2(0.0, 8600.0)) != "Southern Coast":
 			return "coast region"
-	if towns.is_empty():
+	if towns.is_empty() and (not OsmWorld.enabled or OsmWorld.DIR == OsmWorld.MAP_DIRS["triland"]):
 		return "no towns"
 	return ""

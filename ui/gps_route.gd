@@ -28,6 +28,7 @@ static var _adj_n: int = -1
 static var _adj_to: Array[PackedInt32Array] = []
 static var _adj_e: Array[PackedInt32Array] = []
 static var _adj_len: Array[PackedFloat32Array] = []
+static var _comp: PackedInt32Array = PackedInt32Array()  # connected-component id per node
 
 
 static func clear() -> void:
@@ -224,7 +225,10 @@ static func _check_off_route() -> String:
 	var saved: Vector2 = waypoint
 	var far_i: int = -1
 	var far_d: float = 0.0
+	_ensure_adj()
 	for n: int in RoadGraph.nodes.size():
+		if _comp[n] != _comp[a_id]:  # OSM maps keep clipped road islands; no route to them exists
+			continue
 		var np := Vector2(RoadGraph.nodes[n].x, RoadGraph.nodes[n].z)
 		var d: float = _dist_to_pts(np)
 		if d > far_d:
@@ -304,6 +308,20 @@ static func _ensure_adj() -> void:
 			_adj_to[b].append(a)
 			_adj_e[b].append(edge_i)
 			_adj_len[b].append(length)
+	_comp.resize(n)
+	_comp.fill(-1)
+	var stack: Array[int] = []
+	for s: int in n:
+		if _comp[s] >= 0:
+			continue
+		_comp[s] = s
+		stack.append(s)
+		while not stack.is_empty():
+			var u: int = stack.pop_back()
+			for v: int in _adj_to[u]:
+				if _comp[v] < 0:
+					_comp[v] = s
+					stack.append(v)
 
 
 ## Shortest path between two samples. Points on the same edge stay on it: leaving
@@ -319,6 +337,8 @@ static func _solve(se: int, si: int, ge: int, gi: int) -> Dictionary:
 			return {"ok": false, "pts": empty}
 		return {"ok": true, "pts": _simplify(same)}
 	_ensure_adj()
+	if _comp[RoadGraph.e_a[se]] != _comp[RoadGraph.e_a[ge]]:
+		return {"ok": false, "pts": empty}
 	var n_nodes: int = RoadGraph.nodes.size()
 	var g_cost := PackedFloat32Array()
 	g_cost.resize(n_nodes)
@@ -338,9 +358,6 @@ static func _solve(se: int, si: int, ge: int, gi: int) -> Dictionary:
 	var sb: int = RoadGraph.e_b[se]
 	g_cost[sa] = float(si) * s_step
 	g_cost[sb] = float(s_pts - 1 - si) * s_step
-	var open: Array[int] = [sa]
-	if sb != sa:
-		open.append(sb)
 
 	var g_pts: int = RoadGraph.e_pts[ge].size()
 	var g_step: float = RoadGraph.e_step[ge]
@@ -363,20 +380,19 @@ static func _solve(se: int, si: int, ge: int, gi: int) -> Dictionary:
 			best = seed_pick.y
 			best_node = int(seed_pick.x)
 
+	# Binary min-heap of (f, node); stale entries are skipped via `closed` (g only ever drops).
+	var open: Array[Vector2] = []
+	_heap_push(open, Vector2(g_cost[sa] + _h(sa, goal_xz), sa))
+	if sb != sa:
+		_heap_push(open, Vector2(g_cost[sb] + _h(sb, goal_xz), sb))
 	var guard: int = 0
 	while not open.is_empty() and guard < n_nodes * 12:
 		guard += 1
-		var pick: int = 0
-		var pick_f: float = g_cost[open[0]] + _h(open[0], goal_xz)
-		for k: int in range(1, open.size()):
-			var f: float = g_cost[open[k]] + _h(open[k], goal_xz)
-			if f < pick_f:
-				pick_f = f
-				pick = k
-		var u: int = open[pick]
-		open.remove_at(pick)
+		var top: Vector2 = _heap_pop(open)
+		var u: int = int(top.y)
 		if closed[u] == 1:
 			continue
+		var pick_f: float = g_cost[u] + _h(u, goal_xz)
 		if pick_f >= best:
 			break
 		closed[u] = 1
@@ -394,7 +410,7 @@ static func _solve(se: int, si: int, ge: int, gi: int) -> Dictionary:
 				g_cost[v] = ng
 				parent[v] = u
 				via[v] = _adj_e[u][j]
-				open.append(v)
+				_heap_push(open, Vector2(ng + _h(v, goal_xz), v))
 
 	if best_node < 0:
 		return {"ok": false, "pts": empty}
@@ -448,6 +464,39 @@ static func _solve(se: int, si: int, ge: int, gi: int) -> Dictionary:
 	if raw.size() < 2:
 		return {"ok": false, "pts": empty}
 	return {"ok": true, "pts": _simplify(raw)}
+
+
+static func _heap_push(heap: Array[Vector2], item: Vector2) -> void:
+	heap.append(item)
+	var i: int = heap.size() - 1
+	while i > 0:
+		var up: int = (i - 1) >> 1
+		if heap[up].x <= item.x:
+			break
+		heap[i] = heap[up]
+		i = up
+	heap[i] = item
+
+
+static func _heap_pop(heap: Array[Vector2]) -> Vector2:
+	var top: Vector2 = heap[0]
+	var last: Vector2 = heap.pop_back()
+	var size: int = heap.size()
+	if size == 0:
+		return top
+	var i: int = 0
+	while true:
+		var c: int = i * 2 + 1
+		if c >= size:
+			break
+		if c + 1 < size and heap[c + 1].x < heap[c].x:
+			c += 1
+		if heap[c].x >= last.x:
+			break
+		heap[i] = heap[c]
+		i = c
+	heap[i] = last
+	return top
 
 
 ## Returns (node, cost) when `node` is an end of the goal edge, else (-1, inf).

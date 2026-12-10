@@ -40,7 +40,7 @@ static var spawn_fwd: Vector3 = Vector3.FORWARD
 static var _index: Dictionary[Vector2i, Array] = {}  # tile -> [Vector3i(edge, first, last)]
 static var e_cap: Array[PackedFloat32Array] = []  # OSM: slab half-width so a parallel carriageway is not stacked
 static var e_side: Array[PackedFloat32Array] = []  # +1 neighbour lies to the right of travel
-static var _fine: Dictionary[Vector2i, PackedInt32Array] = {}  # OSM: 16 m cell -> samples (edge << 16 | i)
+static var _fine: Dictionary[Vector2i, PackedInt64Array] = {}  # OSM: 16 m cell -> samples (edge << 16 | i)
 const FINE: float = 16.0
 
 
@@ -561,7 +561,7 @@ static func _build_fine() -> void:
 		for i: int in pts.size():
 			var k := Vector2i(floori(pts[i].x / FINE), floori(pts[i].z / FINE))
 			if not _fine.has(k):
-				_fine[k] = PackedInt32Array()
+				_fine[k] = PackedInt64Array()
 			_fine[k].append((e << 16) | i)
 
 
@@ -571,7 +571,7 @@ static func on_other_road(wx: float, wz: float, y: float, own_edge: int, margin:
 	var cz: int = floori(wz / FINE)
 	for dz: int in range(-1, 2):
 		for dx: int in range(-1, 2):
-			for code: int in _fine.get(Vector2i(cx + dx, cz + dz), PackedInt32Array()):
+			for code: int in _fine.get(Vector2i(cx + dx, cz + dz), PackedInt64Array()):
 				var e: int = code >> 16
 				if e == own_edge:
 					continue
