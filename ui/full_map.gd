@@ -152,6 +152,13 @@ func _process(dt: float) -> void:
 	_canvas.cam_xz = _cam_xz
 	_canvas.zoom = _zoom
 	_canvas.pulse_t = _pulse_t
+	var mouse: Vector2 = _canvas.get_local_mouse_position()
+	var cur: Vector2 = _screen_to_world(mouse)
+	var car_s: String = "--"
+	if car != null:
+		var cw: Vector3 = Origin.to_world(car.global_position)
+		car_s = "%.1f, %.1f" % [cw.x, cw.z]
+	_loc_lbl.text = "%.1f km  car %s  cursor %.1f, %.1f" % [RoadGraph.total_km(), car_s, cur.x, cur.y]
 	_canvas.queue_redraw()
 
 

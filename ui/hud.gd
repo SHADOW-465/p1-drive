@@ -103,7 +103,13 @@ func _format_top_left() -> String:
 	var h: float = sky.hour if sky != null else 17.0
 	var hh: int = int(floorf(h)) % 24
 	var mm: int = int(floorf((h - floorf(h)) * 60.0)) % 60
-	return "%02d:%02d  •  Radio: %s" % [hh, mm, _radio_text]
+	var head: String = "%02d:%02d  •  Radio: %s" % [hh, mm, _radio_text]
+	if car == null:
+		return head
+	var w: Vector3 = Origin.to_world(car.global_position)
+	# Same numbers as fps_gate --spawn=x,z : world X / Y / Z so a screenshot pins the bug.
+	return head + "
+X %.1f  Y %.1f  Z %.1f" % [w.x, w.y, w.z]
 
 
 func set_car(c: Car) -> void:
