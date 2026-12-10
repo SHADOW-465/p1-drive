@@ -15,6 +15,7 @@ assets/models/staging/bg-buildings/
 assets/models/staging/ccity/
 assets/models/staging/modern-night/
 data/world/osm_cache_lofoten/
+data/world/osm_cache_cruise/
 graphify-out/
 .git-broken-pointer
 tools/__pycache__/

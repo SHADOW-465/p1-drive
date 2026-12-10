@@ -17,6 +17,11 @@ import sys
 
 import numpy as np
 
+try:
+    from scipy.spatial import cKDTree as _cKDTree
+except Exception:
+    _cKDTree = None
+
 N = 513
 LATTICE = 64.0
 ORIGIN = -16384.0
@@ -77,18 +82,30 @@ def main():
     if os.path.exists(meta_path):
         with open(meta_path, "r", encoding="utf-8") as f:
             meta = json.load(f)
+    global N, LATTICE, ORIGIN, LIM
+    if isinstance(meta, dict):
+        if meta.get("n") is not None:
+            N = int(meta["n"])
+        if meta.get("lattice") is not None:
+            LATTICE = float(meta["lattice"])
+        if meta.get("origin") is not None:
+            ORIGIN = float(meta["origin"])
+        LIM = max(abs(ORIGIN), abs(ORIGIN + (N - 1) * LATTICE))
     T = load_terrain(os.path.join(mapdir, "terrain.bin"))
 
     nodes = net.get("nodes", [])
     edges = net.get("edges", [])
     spawn = net.get("spawn")
     nn = len(nodes)
-    print("nodes=%d edges=%d terrain=%dx%d meta=%s" % (
-        nn, len(edges), N, N, "ok" if meta is not None else "MISSING"))
-    if isinstance(meta, dict) and (meta.get("n") not in (None, N) or meta.get("lattice") not in (None, LATTICE)
-                                   or meta.get("origin") not in (None, ORIGIN)):
-        print("  NOTE meta grid (n=%s lattice=%s origin=%s) differs from assumed 513/64/-16384" % (
-            meta.get("n"), meta.get("lattice"), meta.get("origin")))
+    total_km = 0.0
+    for e in edges:
+        pts = e.get("pts")
+        if isinstance(pts, list) and len(pts) >= 2:
+            a = np.asarray(pts, dtype=np.float64)
+            if a.ndim == 2 and a.shape[1] == 3 and np.isfinite(a).all():
+                total_km += float(np.hypot(np.diff(a[:, 0]), np.diff(a[:, 2])).sum()) / 1000.0
+    print("nodes=%d edges=%d road_km=%.1f terrain=%dx%d lattice=%.1f origin=%.1f meta=%s" % (
+        nn, len(edges), total_km, N, N, LATTICE, ORIGIN, "ok" if meta is not None else "MISSING"))
 
     # ---------------- Check 1: structure ----------------
     c1 = []  # (edge idx or -1, message)
@@ -341,12 +358,19 @@ def main():
     npos = np.array([[p[0], p[2]] for p in node_p if p is not None and all(math.isfinite(v) for v in p)], dtype=np.float64)
     dmin = np.full((N, N), np.inf)
     if len(npos):
-        for r0 in range(0, N, 32):
-            sl = slice(r0, min(N, r0 + 32))
-            px = gx[sl].reshape(-1, 1)
-            pz = gz[sl].reshape(-1, 1)
-            dd = (px - npos[:, 0][None, :]) ** 2 + (pz - npos[:, 1][None, :]) ** 2
-            dmin[sl] = np.sqrt(dd.min(axis=1)).reshape(-1, N)
+        if _cKDTree is not None:
+            tree = _cKDTree(npos)
+            pts_grid = np.column_stack([gx.ravel(), gz.ravel()])
+            dists, _ = tree.query(pts_grid, workers=1)
+            dmin = dists.reshape(N, N)
+        else:
+            row_step = max(1, min(32, int(2000000 // max(N * len(npos), 1))))
+            for r0 in range(0, N, row_step):
+                sl = slice(r0, min(N, r0 + row_step))
+                px = gx[sl].reshape(-1, 1)
+                pz = gz[sl].reshape(-1, 1)
+                dd = (px - npos[:, 0][None, :]) ** 2 + (pz - npos[:, 1][None, :]) ** 2
+                dmin[sl] = np.sqrt(dd.min(axis=1)).reshape(-1, N)
     covered = land & (dmin <= COVER_R)
     uncovered = land & ~covered
     frac = float(covered.sum()) / nland if nland else float("nan")

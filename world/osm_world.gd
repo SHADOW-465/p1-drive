@@ -10,10 +10,12 @@ static var DIR: String = "res://data/world/baked/"
 const MAP_DIRS: Dictionary = {
 	"triland": "res://data/world/baked/",
 	"lofoten": "res://data/world/lofoten/",
+	"cruise": "res://data/world/cruise/",
 }
 const MAP_NAMES: Dictionary = {
 	"triland": "Horizon Triland",
 	"lofoten": "Lofoten, Norway",
+	"cruise": "Open Cruise",
 }
 ## Same file/section/key as Settings.save_settings(); read directly because this static init can run before the
 ## Settings autoload has loaded its values.
@@ -59,7 +61,7 @@ static func _saved_map_id() -> String:
 	return str(cfg.get_value("gameplay", "map_id", ""))
 
 
-## Display name of the map in DIR ("Horizon Triland" or "Lofoten, Norway").
+## Display name of the map in DIR ("Horizon Triland", "Lofoten, Norway", or "Nordland, Norway").
 static func map_name() -> String:
 	for id: String in MAP_DIRS:
 		if String(MAP_DIRS[id]) == DIR:

@@ -379,8 +379,8 @@ func _refresh_binds(status: String = "") -> void:
 		_status_lbl.text = status
 
 
-const MAP_LABELS: PackedStringArray = ["Horizon Triland", "Lofoten, Norway"]
-const MAP_IDS: PackedStringArray = ["triland", "lofoten"]
+const MAP_LABELS: PackedStringArray = ["Horizon Triland", "Lofoten, Norway", "Open Cruise"]
+const MAP_IDS: PackedStringArray = ["triland", "lofoten", "cruise"]
 const TRAFFIC_LABELS: PackedStringArray = ["Off", "Low", "Normal"]
 const TRAFFIC_IDS: PackedStringArray = ["off", "low", "normal"]
 const DRIVE_MODE_LABELS: PackedStringArray = ["Normal", "Sport"]
