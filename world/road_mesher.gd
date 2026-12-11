@@ -1160,7 +1160,7 @@ static func _strip(edge: int, s: int, e: int, origin: Vector3, verts: PackedVect
 					var mid: float = ns * (cap - hw) * 0.5
 					uu0 = x0 - mid
 					uu1 = x1 - mid if not is_equal_approx(prof[k], prof[k + 2]) else uu0 + absf(dy)
-					ci = _vcol(type, prof[k + 4], 1.0, hw + cap)
+					ci = _vcol(type, prof[k + 4], 0.9, hw + cap)  # 0.9: one-way twin carriageway, no centre yellow
 			verts.append(p + rt * x0 + up_v * prof[k + 1])
 			verts.append(p + rt * x1 + up_v * prof[k + 3])
 			norms.append(nrm)
@@ -1858,6 +1858,8 @@ static func _highway_rails(e: int, s: int, end_i: int, origin: Vector3, hw: floa
 		_rail_strip(e, s, end_i, origin, 0.0, 0.28, 0.0, 0.82, median_col, median_col, false, verts, norms, uvs, cols, idx, faces)
 		_drop_blocking_quads(mq0, mi0, origin, verts, norms, uvs, cols, idx)  # a median deck over a road that rises close under it
 		_drop_blocking_faces(mf0, origin, faces)
+	else:
+		_rail_strip(e, s, end_i, origin, 0.0, 0.28, 0.0, 0.82, median_col, median_col, false, verts, norms, uvs, cols, idx, faces, -1.0, true)
 	var pts: PackedVector3Array = RoadGraph.e_pts[e]
 	var step_d: float = RoadGraph.e_step[e]
 	var gaps: Array[Vector2] = []  # [dist_from_a, side]
@@ -2027,7 +2029,7 @@ static func _conditional_rails(e: int, s: int, end_i: int, origin: Vector3, type
 		_rail_strip(e, run_r, end_i, origin, lat_off, 0.08, 0.40, 0.78, rail_col, post_col, true, verts, norms, uvs, cols, idx, faces)
 
 
-static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float, half_w: float, y0: float, y1: float, col: Color, post_col: Color, with_posts: bool, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, faces: PackedVector3Array, pave_hw: float = -1.0) -> void:
+static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float, half_w: float, y0: float, y1: float, col: Color, post_col: Color, with_posts: bool, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, faces: PackedVector3Array, pave_hw: float = -1.0, seam: bool = false) -> void:
 	var pts: PackedVector3Array = RoadGraph.e_pts[e]
 	var step_len: float = RoadGraph.e_step[e]
 	var steps: PackedInt32Array = []
@@ -2045,7 +2047,16 @@ static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float,
 		var fwd: Vector3 = RoadGraph.tangent(e, ki)
 		var rt: Vector3 = RoadGraph.right(e, ki)
 		var lat_i: float = lat
-		if pave_hw >= 0.0:
+		if seam:
+			# Median on the seam between twin carriageways: each carriageway walls its own slab edge (opposing twins both
+			# have the other on their left, so the pair cannot be split by side).
+			var side_i: float = RoadGraph.neighbor_side(e, ki)
+			var cap_s: float = RoadGraph.slab_cap(e, ki)
+			if side_i == 0.0 or cap_s >= 1.0e5:
+				has_prev = false
+				continue
+			lat_i = side_i * (cap_s - 0.3)
+		elif pave_hw >= 0.0:
 			var cap_i: float = RoadGraph.slab_cap(e, ki)
 			if cap_i < 1.0e5 and RoadGraph.neighbor_side(e, ki) * lat > 0.0:
 				lat_i = signf(lat) * (minf(pave_hw, cap_i) + absf(lat) - pave_hw)
@@ -2054,7 +2065,7 @@ static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float,
 		# Off another road's lanes (junction, gore, a ramp running alongside) and, for side rails, off its own: on a bend
 		# tighter than the road is wide the inner offset line folds back over the carriageway.
 		var blocked: bool = false
-		if OsmWorld.enabled:
+		if OsmWorld.enabled and not seam:
 			for f: float in [-1.0, 0.0, 1.0]:  # both faces and the centre (a median's faces may leave a neighbour's median strip)
 				var q: Vector3 = c + origin + rt * (f * half_w)
 				# (0.5 m of slack below: the road under a deck rises between samples)
@@ -2064,11 +2075,11 @@ static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float,
 			has_prev = false
 			continue
 		var mid_ok: bool = true
-		if OsmWorld.enabled and has_prev:
+		if OsmWorld.enabled and has_prev and not seam:
 			var mq: Vector3 = (prev_c + c) * 0.5 + origin
 			mid_ok = corridor_edge(mq.x, mq.z, pts[ki].y - 0.5, pts[ki].y + y1, half_w + 0.1, false, e if lat == 0.0 else -1) < 0
 		if has_prev and mid_ok:
-			if not with_posts and lat == 0.0:
+			if not with_posts and (lat == 0.0 or seam):
 				_add_jersey_seg(prev_c, prev_rt, prev_u, c, rt, cur_u, col, verts, norms, uvs, cols, idx)
 			elif with_posts:
 				_add_wbeam_seg(prev_c, prev_rt, prev_u, c, rt, cur_u, half_w, y0, y1, col, verts, norms, uvs, cols, idx)
@@ -2079,7 +2090,7 @@ static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float,
 			var b0: Vector3 = c
 			var b1: Vector3 = c + Vector3(0.0, 0.95, 0.0)
 			faces.append_array([a0, b0, a1, a1, b0, b1])
-		if not with_posts and lat == 0.0 and si % 6 == 0:
+		if not with_posts and (lat == 0.0 or seam) and si % 6 == 0:
 			# Retroreflective amber delineator marker on top of the Jersey concrete median
 			var refl_col := Color(1.0, 0.68, 0.14, 0.94)
 			_add_box(c + Vector3(0.0, 0.90, 0.0), fwd, rt, Vector3(0.06, 0.09, 0.14), refl_col, verts, norms, uvs, cols, idx)

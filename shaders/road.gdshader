@@ -1,10 +1,11 @@
 shader_type spatial;
+render_mode cull_disabled;  // decks seen from below (flyovers) must not be see-through
 // PBR Road shader (R2): asphalt with normal/roughness/AO, wheel-track wear, painted lane decals,
 // concrete/kerb shoulders, sidewalk pavers, gravel verges, and rain wetness + reflective puddles.
 // UV.x = signed metres from centreline (or local m on junction pads), UV.y = metres along.
 // COLOR.r = type id / 4 (0 highway, 1 country, 2 mountain, 3 city), COLOR.g = half paved width / 16,
 // COLOR.b = surface class (0 road, 0.30 shoulder/kerb, 0.55 sidewalk, 1.0 verge),
-// COLOR.a = >0.5 draw lane markings (0.0 on junction pads).
+// COLOR.a = >0.5 draw lane markings (0.0 on junction pads; 0.9 = one-way twin carriageway: no centre line).
 
 global uniform float wetness;
 global uniform float night_factor;
@@ -77,6 +78,7 @@ void fragment() {
 	int type = int(COLOR.r * 6.0 + 0.5);
 	float cls = COLOR.b;
 	bool draw_lines = COLOR.a > 0.5;
+	bool one_way = COLOR.a > 0.8 && COLOR.a < 0.95;
 
 	vec3 col = vec3(0.1);
 	float rough = 0.85;
@@ -204,7 +206,7 @@ void fragment() {
 			float dash = step(fract(UV.y / 12.0), 0.38);
 			float fade = clamp(1.0 - fwidth(UV.y) * 0.25, 0.0, 1.0);
 			if (type == 0) {
-				yellow_line = max(band(ax, 0.82, 0.065), band(ax, 1.00, 0.065));
+				yellow_line = one_way ? 0.0 : max(band(ax, 0.82, 0.065), band(ax, 1.00, 0.065));
 				white_line = max(band(ax, 8.30, 0.08), band(ax, 4.60, 0.075) * dash);
 			} else if (type == 1) {
 				white_line = band(ax, hw - 0.25, 0.065);
@@ -301,6 +303,7 @@ void fragment() {
 		vec3 sky_wet = mix(vec3(0.32, 0.37, 0.44), vec3(0.04, 0.06, 0.11), night_factor);
 		wet_emit = sky_wet * fresnel * wet_road * mix(0.11, 0.22, puddle_m);
 	}
+	if (!FRONT_FACING) { col = vec3(0.46, 0.46, 0.45); metal = 0.0; spec = 0.2; rough = 0.95; cc = 0.0; wet_emit = vec3(0.0); }
 	ALBEDO = col;
 	AO = ao;
 	ROUGHNESS = rough;

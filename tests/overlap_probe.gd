@@ -10,13 +10,16 @@ var _h: Dictionary = {}  # Vector2i -> stamped heights
 func _ready() -> void:
 	var at := Vector2(2113.9, 9504.1)
 	var r: int = 1
+	var lod: int = TileGen.FULL
 	for a: String in OS.get_cmdline_user_args():
 		if a.begins_with("--at="):
 			var p: PackedStringArray = a.substr(5).split(",")
 			at = Vector2(float(p[0]), float(p[1]))
 		elif a.begins_with("--r="):
 			r = int(a.substr(4))
-	var n: int = TileGen.GRID[TileGen.FULL]
+		elif a.begins_with("--lod="):
+			lod = int(a.substr(6))
+	var n: int = TileGen.GRID[lod]
 	var cell: float = TileGen.TILE / (n - 1)
 	var c := Vector2i(floori(at.x / TileGen.TILE), floori(at.y / TileGen.TILE))
 	var samples: int = 0
@@ -25,7 +28,7 @@ func _ready() -> void:
 	var worst_at := Vector3.ZERO
 	for tz: int in range(c.y - r, c.y + r + 1):
 		for tx: int in range(c.x - r, c.x + r + 1):
-			var h: PackedFloat32Array = _tile(tx, tz, n)
+			var h: PackedFloat32Array = _tile(tx, tz, n, lod)
 			var ox: float = tx * TileGen.TILE
 			var oz: float = tz * TileGen.TILE
 			for run: Vector3i in RoadGraph.runs_in_tile(tx, tz):
@@ -82,7 +85,7 @@ func _ready() -> void:
 	get_tree().quit()
 
 
-func _tile(tx: int, tz: int, n: int) -> PackedFloat32Array:
+func _tile(tx: int, tz: int, n: int, lod: int) -> PackedFloat32Array:
 	var cols := PackedColorArray()
 	var dw := PackedFloat32Array()
 	var fw := PackedFloat32Array()
@@ -90,7 +93,7 @@ func _tile(tx: int, tz: int, n: int) -> PackedFloat32Array:
 	var h: PackedFloat32Array = TileGen._heights(tx, tz, n, cols, dw, fw, cw)
 	var wn: int = (n - 1) / 2
 	TileGen._carve_water(h, n, OsmWorld.water_grid(tx, tz, wn), wn)
-	RoadMesher.stamp(tx, tz, n, TileGen.FULL, h, cols)
+	RoadMesher.stamp(tx, tz, n, lod, h, cols)
 	return h
 
 
