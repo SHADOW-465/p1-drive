@@ -17,6 +17,14 @@ const ROUTES: Array[Dictionary] = [
 	{"name": "dubai", "pos": Vector3(-3656.9, 9.7, 5441.1), "dir": -1, "seconds": 40.0, "min_kmh": 250.0, "min_tiles": 2},
 ]
 
+## Open Cruise (--map=cruise): E102 from the spawn east, then two other motorway stretches; one car, 250 km/h.
+const CRUISE_ROUTES: Array[Dictionary] = [
+	{"name": "cruise_e102", "pos": Vector3(2129.4, 239.0, 9504.5), "dir": 1, "seconds": 50.0, "min_kmh": 220.0, "min_tiles": 3},
+	{"name": "cruise_e102_back", "pos": Vector3(2129.4, 239.0, 9504.5), "dir": -1, "seconds": 50.0, "min_kmh": 220.0, "min_tiles": 3},
+	{"name": "cruise_flyover", "pos": Vector3(-3170.7, 191.6, 6916.0), "dir": 1, "seconds": 40.0, "min_kmh": 200.0, "min_tiles": 2},
+]
+var routes: Array[Dictionary] = ROUTES
+
 var main: Node3D
 var car: Car
 var ids: PackedStringArray = []
@@ -48,7 +56,13 @@ func _ready() -> void:
 			ids.append(id)
 	if ids.is_empty():
 		ids.append("p1")  # fresh clone without assets_nc
-	for r: int in ROUTES.size():
+	if Settings.arg_value("--map", "") == "cruise":
+		routes = CRUISE_ROUTES
+		ids = ids.slice(0, 1)
+	var only: int = int(Settings.arg_value("--route", "-1"))
+	for r: int in routes.size():
+		if only >= 0 and r != only:
+			continue
 		for c: int in ids.size():
 			runs.append(Vector2i(r, c))
 	main = (load("res://main.tscn") as PackedScene).instantiate() as Node3D
@@ -74,7 +88,7 @@ func _physics_process(_dt: float) -> void:
 		if idx >= runs.size():
 			_finish("")
 			return
-		route = ROUTES[runs[idx].x]
+		route = routes[runs[idx].x]
 		main.call("_swap_car", ids[runs[idx].y])
 		car = main.get_node("P1") as Car
 		car.player_controlled = false
