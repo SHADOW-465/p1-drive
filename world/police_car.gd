@@ -13,8 +13,6 @@ const STUCK_MOVE_M: float = 4.0
 const PLAYER_ENV_LONG: float = 4.8
 const PLAYER_ENV_LAT: float = 2.45
 const PEER_SEP_M: float = 5.4
-const RUBBER_BAND_MIN: float = 1.15
-const RUBBER_BAND_MAX: float = 1.48
 const CAR_HALF_W: float = 1.1  # real Bentley/600LT is ~2.1-2.2 m wide
 const MEDIAN_HALF_W: float = 0.35  # clears 0.30 m half-width New Jersey concrete barrier base
 const MAX_LATERAL_M: float = 4.0  # never leave the road spline by more than ~4 m laterally
@@ -47,6 +45,8 @@ var edge_idx: int = 0
 var repath_timer: float = 0.0
 var stuck_timer: float = 0.0
 var snap_back_count: int = 0
+var hit_dir: Vector3 = Vector3.ZERO  ## set while touching the player: cruiser -> player, closing speed in hit_dv
+var hit_dv: float = 0.0
 var wall_hits: int = 0
 var last_lateral_m: float = 0.0
 var last_lane_err_m: float = 0.0
@@ -418,6 +418,7 @@ func get_collider_body() -> PhysicsBody3D:
 
 func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float, p_edge: int, p_idx: int, heat: int, evading: bool, peers: Array[PoliceCar]) -> bool:
 	var rammed: bool = false
+	hit_dv = 0.0
 	var prev_w: Vector3 = world_pos
 	var prev_fwd: Vector3 = world_fwd
 	var prev_xf: Transform3D = local_xf
@@ -583,18 +584,19 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 			if same_road and same_dir_player and ahead_of_player > 16.0 and player_speed > 8.0:
 				target_v = minf(clampf(player_speed * 0.84, 14.0, max_v), corner_v)
 			else:
-				var rb_mul: float = lerpf(RUBBER_BAND_MIN, RUBBER_BAND_MAX, clampf((dist_p - 18.0) / 140.0, 0.0, 1.0))
-				var chase_v: float = maxf(base_v, player_speed * (rb_mul if is_straight else lerpf(1.06, rb_mul, 0.55)))
-				target_v = minf(minf(chase_v, corner_v), max_v)
+				# No rubber band: flat out for this star level, slowed only by corners (a faster player really escapes)
+				target_v = minf(max_v if is_straight else maxf(base_v, max_v * 0.8), corner_v)
 		else:
 			# Close aggressive pacing on the same road: chase from behind, or pull alongside only when a lane is clear
 			var slot_lead: float
-			if can_pass_side:
+			if heat >= 2 and player_speed > 8.0:
+				slot_lead = 1.5 - float(slot % 2) * 5.0  # nose on the bumper: the envelope contact below rams the player
+			elif can_pass_side:
 				slot_lead = 8.0 if (slot % 3) == 0 else (-6.0 if (slot % 3) == 1 else -14.0)
 			else:
 				slot_lead = -8.0 - float(slot % 3) * 8.0
 			var along_err: float = slot_lead - ahead_of_player
-			var rb_cap: float = minf(minf(max_v, corner_v), maxf(base_v, player_speed * 1.28))
+			var rb_cap: float = minf(minf(max_v, corner_v), maxf(base_v, player_speed * (1.4 if heat >= 2 else 1.28)))
 			target_v = clampf(player_speed + along_err * 0.75, 8.0, rb_cap)
 
 		if absf(heading_err) > 0.75:
@@ -640,6 +642,8 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 		var push_xz: Vector2 = pf_xz * (along_p * inv_er) + pr_xz * (across_p * inv_er)
 		desired_w.x = player_w.x + push_xz.x
 		desired_w.z = player_w.z + push_xz.y
+		hit_dir = Vector3(-push_xz.x, 0.0, -push_xz.y).normalized()  # cruiser -> player
+		hit_dv = maxf(speed - player_speed * maxf(pf_xz.dot(Vector2(fwd_xz.x, fwd_xz.y)), 0.0), 0.0) + 1.5
 		if player_speed >= 10.0 and (absf(speed - player_speed) >= 6.0 or player_speed >= 15.0):
 			rammed = true
 

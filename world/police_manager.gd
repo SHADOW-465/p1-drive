@@ -23,6 +23,8 @@ const CHASE_NEAR: float = 140.0
 const CRIME_COOL_S: float = 2.0
 const CRIME_HIT_DROP: float = 5.0  ## m/s lost in one physics tick that counts as a collision
 const CRIME_HIT_R: float = 6.0
+const RAM_MAX_DV: float = 9.0  ## m/s cap on the speed a cruiser hit adds to the player
+const RAM_SHARE: float = 0.5
 const MAX_CRUISERS: int = 3
 const MEDIUM_MAX_CRUISERS: int = 2
 const SPEED_LIMIT_KMH: float = 180.0
@@ -321,6 +323,10 @@ func _physics_process(dt: float) -> void:
 			continue
 		if pc.step(dt, player_w, player_fwd, player_speed, p_edge, p_idx, heat, evading, _cruisers):
 			ram_hit = true
+		if pc.hit_dv > 0.0 and car is RigidBody3D:
+			# Real contact: the cruiser transfers part of its closing speed to the player (capped: a shove, not a launch)
+			var body := car as RigidBody3D
+			body.apply_central_impulse(pc.hit_dir * body.mass * minf(pc.hit_dv, RAM_MAX_DV) * RAM_SHARE)
 		min_dist = minf(min_dist, pc.world_pos.distance_to(player_w))
 
 	_sync_multimesh()
