@@ -438,7 +438,20 @@ static func _plane_junctions() -> void:
 		var g := Vector2((sxy * szz - szy * sxz) / det, (szy * sxx - sxy * sxz) / det)
 		if g.length() > 0.12:
 			g = g.normalized() * 0.12
+		if thru.x >= 0:
+			# Collinear through points fix only the plane's slope along the road; its cross-fall would come from the side
+			# arms alone (a connector climbing to the other carriageway tilted a straight motorway 7 % and twisted it back
+			# within 45 m: a jolt at speed). Pin the cross-fall to the through road's own bank.
+			var tp: PackedVector3Array = e_pts[thru.x]
+			var tj: int = 0 if e_a[thru.x] == n_i else tp.size() - 1
+			var tt: Vector3 = tangent(thru.x, tj)
+			var u := Vector2(tt.x, tt.z).normalized()
+			var v := Vector2(-u.y, u.x)  # tangent x UP in XZ
+			var tb: PackedFloat32Array = e_bank[thru.x]
+			g = u * g.dot(u) + v * (tan(tb[tj]) if not tb.is_empty() else 0.0)
 		for e: int in ids:
+			if e == thru.x or e == thru.y:
+				continue  # the through road keeps its own profile; the plane was fitted to it
 			var pts: PackedVector3Array = e_pts[e]
 			var at_a: bool = e_a[e] == n_i
 			var step_d: float = maxf(e_step[e], 1.0)

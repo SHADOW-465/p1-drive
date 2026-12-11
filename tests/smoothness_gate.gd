@@ -36,6 +36,7 @@ var k: int = 0
 var booted: bool = false
 var ad: Autodrive
 var prev_v: Vector3
+var trail: PackedStringArray = []  # last ticks before a failure: where the car was and what its wheels did
 var prev_w: Vector3
 var air: int = 0
 var since_air: int = 999
@@ -51,6 +52,7 @@ var park_ms: int = 0
 
 
 func _ready() -> void:
+	Settings.traffic_density = "off"  # road surface gate: a traffic car merging in front is not a road bump
 	for id: String in ["mclaren_p1_vecarz", "mclaren_600lt", "koenigsegg_gemera", "bentley_exp10_speed6"]:
 		if CarRegistry.is_available(id):
 			ids.append(id)
@@ -141,6 +143,10 @@ func _physics_process(_dt: float) -> void:
 		return
 	prev_v = v
 	prev_w = w
+	var tw: Vector3 = Origin.to_world(car.position)
+	trail.append("(%.1f %.2f %.1f) vy %.2f wheels %d hdg %.0f" % [tw.x, tw.y, tw.z, v.y, car.wheels_in_contact(), rad_to_deg(atan2(-car.global_basis.z.x, -car.global_basis.z.z))])
+	if trail.size() > 24:
+		trail.remove_at(0)
 	max_kmh = maxf(max_kmh, car.speed_kmh)
 	var wp: Vector3 = Origin.to_world(car.position)
 	tiles[Vector2i(floori(wp.x / TileGen.TILE), floori(wp.z / TileGen.TILE))] = true
@@ -243,6 +249,9 @@ func _contact_info(hit: Node3D) -> String:
 
 func _finish(fail: String) -> void:
 	set_physics_process(false)
+	if fail != "":
+		for l: String in trail:
+			print("  trail ", l)
 	print("SMOOTHNESS PASS (%s)" % ",".join(ids) if fail == "" else "SMOOTHNESS FAIL: " + fail)
 	main.call("quit_game")
 	await get_tree().create_timer(0.3).timeout

@@ -43,6 +43,12 @@ func _physics_process(_dt: float) -> void:
 
 
 func _scan() -> void:
+	for es: String in Settings.arg_value("--edges", "").split(",", false):
+		var e: int = int(es)
+		var line: String = "EDGE %d kind %d:" % [e, RoadGraph.node_kind[RoadGraph.e_a[e]]]
+		for i: int in RoadGraph.e_pts[e].size():
+			line += " %d:(%.1f,%.2f,%.1f b%.1f)" % [i, RoadGraph.e_pts[e][i].x, RoadGraph.e_pts[e][i].y, RoadGraph.e_pts[e][i].z, rad_to_deg(RoadGraph.bank(e, i))]
+		print(line)
 	var space: PhysicsDirectSpaceState3D = car.get_world_3d().direct_space_state
 	var dir: Vector2 = (b - a).normalized()
 	var nrm := Vector2(-dir.y, dir.x)

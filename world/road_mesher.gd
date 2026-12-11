@@ -945,6 +945,36 @@ static func _slab_inset(edge: int, node: int) -> int:
 	return maxi(floori(d / maxf(RoadGraph.e_step[edge], 1.0)), 0)
 
 
+## Height of the through road's drivable surface (bank and carriageway cap included) at q, or NAN when q is outside
+## its slab. Only the samples near `node` are searched (a junction pad's reach).
+static func _thru_surface_y(thru: Vector2i, node: int, q: Vector3) -> float:
+	var best_d: float = 1e9
+	var best_y: float = NAN
+	for t: int in [thru.x, thru.y]:
+		var pts: PackedVector3Array = RoadGraph.e_pts[t]
+		var n: int = pts.size()
+		var at_a: bool = RoadGraph.e_a[t] == node
+		var hw: float = RoadGraph.e_width[t] * 0.5
+		for k: int in mini(12, n - 1):
+			var i0: int = k if at_a else n - 1 - k
+			var i1: int = k + 1 if at_a else n - 2 - k
+			var a := Vector2(pts[i0].x, pts[i0].z)
+			var ab := Vector2(pts[i1].x, pts[i1].z) - a
+			var l2: float = ab.length_squared()
+			if l2 < 1e-6:
+				continue
+			var u: float = clampf((Vector2(q.x, q.z) - a).dot(ab) / l2, 0.0, 1.0)
+			var c := a + ab * u
+			var rt: Vector3 = RoadGraph.tangent(t, i0).cross(Vector3.UP).normalized()
+			var lat: float = (q.x - c.x) * rt.x + (q.z - c.y) * rt.z
+			var off_d: float = (Vector2(q.x, q.z) - c).length()
+			if off_d >= best_d or absf(lat) > RoadGraph.side_hw(t, i0, signf(lat), hw) + 0.3:
+				continue
+			best_d = off_d
+			best_y = lerpf(pts[i0].y, pts[i1].y, u) + lat * tan(lerpf(RoadGraph.bank(t, i0), RoadGraph.bank(t, i1), u))
+	return best_y
+
+
 static func _through_pair(node: int) -> Vector2i:
 	var ids: PackedInt32Array = RoadGraph.node_edges[node]
 	var rank: PackedInt32Array = PackedInt32Array([3, 1, 1, 1, 2, 1])
@@ -1567,6 +1597,21 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 			"l": p - rt_s * hw_l, "r": p + rt_s * hw_r,
 		})
 	arms.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["ang"]) < float(b["ang"]))
+	# A short side arm's cut point can sit inside the through road's lanes at its own height (a connector climbing to the
+	# other carriageway: 0.7 m up); the fan then lifts the through lanes into a hump. Seat such ring points on the
+	# through road's surface.
+	var thru: Vector2i = _through_pair(node) if arms.size() >= 3 else Vector2i(-1, -1)
+	if thru.x >= 0:
+		for arm: Dictionary in arms:
+			var ae: int = arm["e"]
+			if ae == thru.x or ae == thru.y:
+				continue
+			for key: String in ["p", "l", "r"]:
+				var q: Vector3 = arm[key]
+				var ty: float = _thru_surface_y(thru, node, q)
+				if not is_nan(ty):
+					q.y = ty
+					arm[key] = q
 
 	var asphalt: Color = _vcol(RoadGraph.CITY if is_city else any_type, 0.0, 0.0)
 	var c_idx: int = verts.size()
