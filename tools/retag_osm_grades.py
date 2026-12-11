@@ -16,6 +16,7 @@ import sys
 from collections import defaultdict
 
 GAP = 6.5
+CLEAR_MIN = 5.5  # crossings closer than this vertically are re-lifted to GAP (a car + deck needs ~5 m)
 PLATEAU = 20.0
 RAMP = 100.0
 JUNCTION_R = 30.0
@@ -104,7 +105,7 @@ def main(path):
                     continue  # parallel: dual carriageway / merge, not a crossing
                 ya = pa[1] + (qa[1] - pa[1]) * t
                 yb = pb[1] + (qb[1] - pb[1]) * u
-                if abs(ya - yb) >= 3.0:
+                if abs(ya - yb) >= CLEAR_MIN:
                     continue
                 P = (pa[0] + d1x * t, pa[2] + d1z * t)
                 shared = {A["a"], A["b"]} & {B["a"], B["b"]}
