@@ -27,8 +27,8 @@ const YAW_ACCEL_MAX: float = 6.0  # rad/s^2 steering rack smoothing
 const MAX_CURVATURE: float = 0.22  # 1/m mechanical turning lock (~4.5 m min radius)
 
 # Heat 1..3 pursuit cruise floor and top speed cap (m/s)
-const HEAT_BASE_SPEED: PackedFloat32Array = [32.0, 38.0, 44.0]
-const HEAT_MAX_SPEED: PackedFloat32Array = [72.0, 82.0, 92.0]
+const HEAT_BASE_SPEED: PackedFloat32Array = [32.0, 36.0, 40.0, 44.0, 48.0]
+const HEAT_MAX_SPEED: PackedFloat32Array = [72.0, 78.0, 85.0, 92.0, 100.0]
 
 const POLICE_CAR_IDS: PackedStringArray = ["bentley_exp10_speed6", "mclaren_600lt"]
 const POLICE_PAINT: Color = Color(0.04, 0.055, 0.085)

@@ -146,6 +146,8 @@ func _ready() -> void:
 	police_manager.name = "PoliceManager"
 	add_child(police_manager)
 	police_manager.car = car
+	police_manager.traffic = traffic_manager
+	police_manager.peds = pedestrian_crowd
 	police_manager.respawn_cb = _respawn
 	hud.set_police(police_manager)
 

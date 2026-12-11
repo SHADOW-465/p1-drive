@@ -1,9 +1,9 @@
 class_name PoliceManager
 extends Node3D
-## City Racing (2008) style police chase manager:
-## - Heat 0..3, cap 2 real-car cruisers on low/medium (3 on high) via shared MultiMeshInstance3D
-## - Heat 1 on speeding > 180 km/h for 4 s in CITY zone OR --heat=1
-## - Heat 2 after 30 s or ram; Heat 3 max
+## GTA-style wanted system: heat is the star count 0..5, driven by crime points.
+## - Crimes add `wanted` points: speeding > 180 km/h for 4 s in CITY zone, hitting traffic or pedestrians, ramming a cruiser,
+##   plus a slow trickle while cruisers are on you. Stars are the thresholds in STAR_AT. --heat=N forces a level.
+## - Cruiser count grows with stars (CRUISERS_AT, capped 2 on low/medium, 3 on high) via shared MultiMeshInstance3D
 ## - Busted: cruiser < 12 m and player < 12 km/h for 3 s -> fine $500*heat, respawn, heat 0
 ## - Escaped: all cruisers > 280 m for 12 s -> heat 0, despawn, bonus $500*heat
 
@@ -11,18 +11,28 @@ signal heat_changed(new_heat: int)
 signal busted(heat_level: int, fine_amount: int)
 signal escaped(heat_level: int, bonus_amount: int)
 
-const MAX_HEAT: int = 3
+const MAX_HEAT: int = 5
+const STAR_AT: PackedFloat32Array = [20.0, 60.0, 120.0, 200.0, 320.0]  ## wanted points that give star 1..5
+const CRUISERS_AT: PackedInt32Array = [1, 2, 2, 3, 3]
+const CRIME_SPEEDING: float = 25.0
+const CRIME_TRAFFIC: float = 22.0
+const CRIME_PED: float = 45.0
+const CRIME_RAM: float = 35.0
+const CHASE_PTS_PER_S: float = 1.2  ## pressure while a cruiser is within CHASE_NEAR
+const CHASE_NEAR: float = 140.0
+const CRIME_COOL_S: float = 2.0
+const CRIME_HIT_DROP: float = 5.0  ## m/s lost in one physics tick that counts as a collision
+const CRIME_HIT_R: float = 6.0
 const MAX_CRUISERS: int = 3
 const MEDIUM_MAX_CRUISERS: int = 2
 const SPEED_LIMIT_KMH: float = 180.0
 const SPEED_TRIGGER_S: float = 4.0
-const ESCALATE_S: float = 30.0
 const RAM_COOLDOWN_S: float = 4.0
 const BUST_DIST: float = 12.0
 const BUST_SPEED_KMH: float = 12.0
 const BUST_TIME: float = 3.0
 const ESCAPE_DIST: float = 280.0
-const ESCAPE_TIME: float = 12.0
+const ESCAPE_TIME: float = 12.0  ## at 1 star; +3 s per extra star (_escape_needed)
 const SPAWN_MIN: float = 55.0
 const SPAWN_MAX: float = 135.0
 const MIN_SPAWN_SEP: float = 18.0
@@ -31,6 +41,8 @@ const GRACE_TIME: float = 2.5
 const FINE_PER_HEAT: int = 500
 
 var car: Node3D = null
+var traffic: TrafficManager = null
+var peds: PedestrianCrowd = null
 var respawn_cb: Callable = Callable()
 
 var heat: int = 0
@@ -38,6 +50,7 @@ var bust_timer: float = 0.0
 var escape_timer: float = 0.0
 var speeding_timer: float = 0.0
 var chase_timer: float = 0.0
+var wanted: float = 0.0
 var banner_text: String = ""
 var banner_kind: String = ""  # "busted" | "escaped" | ""
 var banner_left: float = 0.0
@@ -57,6 +70,8 @@ var _ram_cool: float = 0.0
 var _grace_timer: float = 0.0
 var _spawn_cool: float = 0.0
 var _flash_t: float = 0.0
+var _prev_speed: float = 0.0
+var _crime_cool: float = 0.0
 
 
 func _ready() -> void:
@@ -94,6 +109,24 @@ func _init_multimesh() -> void:
 	add_child(_cruiser_mmi)
 
 
+func _want_cruisers() -> int:
+	return mini(CRUISERS_AT[clampi(heat - 1, 0, CRUISERS_AT.size() - 1)], _max_cruisers())
+
+
+func _escape_needed() -> float:
+	return ESCAPE_TIME + 3.0 * float(maxi(heat - 1, 0))
+
+
+func add_crime(points: float) -> void:
+	wanted += points
+	var lvl: int = 0
+	for t: float in STAR_AT:
+		if wanted >= t:
+			lvl += 1
+	if lvl > heat:
+		set_heat(lvl, false)
+
+
 func _max_cruisers() -> int:
 	return MAX_CRUISERS if Settings.is_high() else MEDIUM_MAX_CRUISERS
 
@@ -127,7 +160,7 @@ func bust_progress() -> float:
 
 
 func escape_progress() -> float:
-	return clampf(escape_timer / ESCAPE_TIME, 0.0, 1.0)
+	return clampf(escape_timer / _escape_needed(), 0.0, 1.0)
 
 
 func is_city_zone(wpos: Vector3, edge_i: int = -1) -> bool:
@@ -139,19 +172,21 @@ func is_city_zone(wpos: Vector3, edge_i: int = -1) -> bool:
 	return false
 
 
-func set_heat(level: int) -> void:
+func set_heat(level: int, set_points: bool = true) -> void:
 	var clamped: int = clampi(level, 0, MAX_HEAT)
 	if clamped == 0:
 		clear_chase()
 		return
 	var changed: bool = clamped != heat
 	heat = clamped
+	if set_points:
+		wanted = maxf(wanted, STAR_AT[clamped - 1])
 	chase_timer = 0.0
 	speeding_timer = 0.0
 	if changed:
 		heat_changed.emit(heat)
 	# Trim excess cruisers if heat lowered
-	while _cruisers.size() > mini(heat, _max_cruisers()):
+	while _cruisers.size() > _want_cruisers():
 		var old: PoliceCar = _cruisers.pop_back()
 		if is_instance_valid(old):
 			old.queue_free()
@@ -161,6 +196,7 @@ func set_heat(level: int) -> void:
 func clear_chase() -> void:
 	var had_heat: bool = heat > 0
 	heat = 0
+	wanted = 0.0
 	bust_timer = 0.0
 	escape_timer = 0.0
 	speeding_timer = 0.0
@@ -248,19 +284,22 @@ func _physics_process(dt: float) -> void:
 		_grace_timer = maxf(_grace_timer - dt, 0.0)
 	if _ram_cool > 0.0:
 		_ram_cool = maxf(_ram_cool - dt, 0.0)
+	_crime_cool = maxf(_crime_cool - dt, 0.0)
+	_detect_collision_crime(player_w, player_speed)
 
 	# Heat 0: check speeding > 180 km/h for 4 s in CITY zone
 	if heat == 0:
 		if _grace_timer <= 0.0 and player_kmh > SPEED_LIMIT_KMH and is_city_zone(player_w, p_edge):
 			speeding_timer += dt
 			if speeding_timer >= SPEED_TRIGGER_S:
-				set_heat(1)
+				speeding_timer = 0.0
+				add_crime(CRIME_SPEEDING)
 		else:
 			speeding_timer = maxf(speeding_timer - dt * 1.5, 0.0)
 		return
 
 	# Ensure target cruiser count (1..2 on low/medium, 1..3 on high) unless currently escaping
-	var want_cruisers: int = mini(heat, _max_cruisers())
+	var want_cruisers: int = _want_cruisers()
 	if _cruisers.size() < want_cruisers and escape_timer <= 0.0:
 		_spawn_cool -= dt
 		if _spawn_cool <= 0.0:
@@ -286,14 +325,13 @@ func _physics_process(dt: float) -> void:
 
 	_sync_multimesh()
 
-	# Heat escalation: 30 s per level or ram (capped at MAX_HEAT = 3)
-	if not evading and heat < MAX_HEAT:
-		chase_timer += dt
-		if chase_timer >= ESCALATE_S:
-			set_heat(heat + 1)
-		elif ram_hit and _ram_cool <= 0.0:
+	# Wanted points: ramming a cruiser is a crime, and being chased slowly raises the pressure.
+	if not evading:
+		if min_dist < CHASE_NEAR:
+			add_crime(CHASE_PTS_PER_S * dt)
+		if ram_hit and _ram_cool <= 0.0:
 			_ram_cool = RAM_COOLDOWN_S
-			set_heat(heat + 1)
+			add_crime(CRIME_RAM)
 
 	# Busted check: any cruiser < 12 m and player < 12 km/h for 3 s
 	if not _cruisers.is_empty() and min_dist < BUST_DIST and player_kmh < BUST_SPEED_KMH:
@@ -307,11 +345,32 @@ func _physics_process(dt: float) -> void:
 	# Escaped check: all cruisers > 280 m for 12 s
 	if not _cruisers.is_empty() and min_dist > ESCAPE_DIST:
 		escape_timer += dt
-		if escape_timer >= ESCAPE_TIME:
+		if escape_timer >= _escape_needed():
 			_trigger_escaped()
 			return
 	else:
 		escape_timer = maxf(escape_timer - dt * 2.0, 0.0)
+
+
+## A sharp speed drop with traffic or a pedestrian right at the car counts as hitting them.
+func _detect_collision_crime(player_w: Vector3, player_speed: float) -> void:
+	var dropped: bool = _prev_speed - player_speed > CRIME_HIT_DROP
+	_prev_speed = player_speed
+	if not dropped or _crime_cool > 0.0 or _grace_timer > 0.0:
+		return
+	var r2: float = CRIME_HIT_R * CRIME_HIT_R
+	if peds != null:
+		for p: Vector3 in peds.active_world_positions():
+			if p.distance_squared_to(player_w) < r2:
+				_crime_cool = CRIME_COOL_S
+				add_crime(CRIME_PED)
+				return
+	if traffic != null:
+		for p: Vector3 in traffic.active_world_positions():
+			if p.distance_squared_to(player_w) < r2:
+				_crime_cool = CRIME_COOL_S
+				add_crime(CRIME_TRAFFIC)
+				return
 
 
 func _trigger_busted() -> void:

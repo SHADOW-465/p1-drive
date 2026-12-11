@@ -129,12 +129,20 @@ func _ready() -> void:
 	pm._trigger_busted()
 	_check(Wallet.cash == 0, "Fine never makes Wallet.cash negative (cash=%d)" % Wallet.cash)
 
-	# Hard cap check: heat clamps at 3 and cruisers never exceed 3
-	pm.set_heat(5)
-	_check(pm.heat == 3, "Heat clamped to MAX_HEAT=3 (%d)" % pm.heat)
+	# Hard cap check: heat clamps at 5 stars, cruisers never exceed the per-preset cap
+	pm.set_heat(9)
+	_check(pm.heat == 5, "Heat clamped to MAX_HEAT=5 (%d)" % pm.heat)
 	for _t: int in 90:
 		await get_tree().physics_frame
 	_check(pm.active_count() <= 3 and pm.active_count() >= 1, "Hard cap 3 cruisers enforced (%d)" % pm.active_count())
+	pm.clear_chase()
+	# Crime points: one traffic hit is 1 star, more crimes stack up, clear_chase wipes them
+	pm.add_crime(PoliceManager.CRIME_TRAFFIC)
+	_check(pm.heat == 1, "One crime gives 1 star (%d)" % pm.heat)
+	pm.add_crime(PoliceManager.CRIME_PED + PoliceManager.CRIME_RAM)
+	_check(pm.heat == 2, "Crimes stack to 2 stars (%d wanted %.0f)" % [pm.heat, pm.wanted])
+	pm.clear_chase()
+	_check(pm.wanted == 0.0 and pm.heat == 0, "clear_chase wipes wanted points")
 	pm.clear_chase()
 	await get_tree().physics_frame
 	await get_tree().physics_frame

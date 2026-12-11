@@ -302,7 +302,7 @@ func _layout() -> void:
 	_gps.queue_redraw()
 	if _heat_stars != null:
 		_heat_stars.u = u
-		_heat_stars.size = Vector2(126.0, 52.0) * u
+		_heat_stars.size = Vector2(176.0, 52.0) * u
 		_heat_stars.position = Vector2(size.x - _heat_stars.size.x - 18.0 * u, 76.0 * u)
 		_heat_stars.queue_redraw()
 
@@ -416,11 +416,11 @@ class _HeatStars extends Control:
 		elif bust_p > 0.0:
 			accent = Color(1.0, 0.20, 0.22)
 		for i: int in PoliceManager.MAX_HEAT:
-			var cx: float = 22.0 + float(i) * 40.0
+			var cx: float = 22.0 + float(i) * 34.0
 			var cy: float = 19.0
-			var filled: bool = i < h
-			var star_pts: PackedVector2Array = _star_poly(Vector2(cx, cy), 14.5, 6.4)
-			var shadow_pts: PackedVector2Array = _star_poly(Vector2(cx + 1.2, cy + 1.8), 14.5, 6.4)
+			var filled: bool = i < h and (esc_p <= 0.0 or flash_red)  # stars blink while you are losing them
+			var star_pts: PackedVector2Array = _star_poly(Vector2(cx, cy), 13.0, 5.8)
+			var shadow_pts: PackedVector2Array = _star_poly(Vector2(cx + 1.2, cy + 1.8), 13.0, 5.8)
 			draw_colored_polygon(shadow_pts, Color(0.0, 0.0, 0.0, 0.55))
 			if filled:
 				draw_colored_polygon(star_pts, Color(1.0, 0.86, 0.24))
@@ -435,8 +435,8 @@ class _HeatStars extends Control:
 		if bust_p > 0.0 or esc_p > 0.0:
 			var prog: float = bust_p if bust_p > 0.0 else esc_p
 			var bar_col: Color = Color(1.0, 0.24, 0.26) if bust_p > 0.0 else Color(0.26, 0.92, 1.0)
-			draw_rect(Rect2(6.0, 40.0, 114.0, 7.0), Color(0.04, 0.05, 0.08, 0.78))
-			draw_rect(Rect2(7.0, 41.0, 112.0 * prog, 5.0), bar_col)
+			draw_rect(Rect2(6.0, 40.0, 164.0, 7.0), Color(0.04, 0.05, 0.08, 0.78))
+			draw_rect(Rect2(7.0, 41.0, 162.0 * prog, 5.0), bar_col)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	static func _star_poly(center: Vector2, r_out: float, r_in: float) -> PackedVector2Array:
