@@ -3,8 +3,11 @@ extends Node
 
 signal shifted(d: Vector3)
 
-const THRESHOLD: float = 2048.0
-const STEP: float = 1024.0
+# maybe_shift rounds to whole STEPs, so each shift moves ~THRESHOLD and leaves the car near 0:
+# 2048 m at 400 km/h (111 m/s) = ~18 s per shift (the owner's ~20 s hitch); 4096 m = ~37 s.
+# float32 ulp at 4096 m is ~0.5 mm, still fine for physics/rendering.
+const THRESHOLD: float = 4096.0
+const STEP: float = 1024.0  # whole tiles (TileGen.TILE)
 
 var offset: Vector3 = Vector3.ZERO
 var shifts: int = 0

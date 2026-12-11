@@ -15,6 +15,10 @@ var _cam_xz: Vector2 = Vector2(-100.0, 200.0)
 var _zoom: float = 0.0385  # screen pixels per world meter
 var _pulse_t: float = 0.0
 var _opened_once: bool = false
+# State of the last queued road-canvas redraw; _process redraws only when one of these moves.
+var _drawn_cam: Vector2 = Vector2.INF
+var _drawn_zoom: float = 0.0
+var _drawn_sig: Array = []
 
 
 func _ready() -> void:
@@ -159,7 +163,15 @@ func _process(dt: float) -> void:
 		var cw: Vector3 = Origin.to_world(car.global_position)
 		car_s = "%.1f, %.1f" % [cw.x, cw.z]
 	_loc_lbl.text = "%.1f km  car %s  cursor %.1f, %.1f" % [RoadGraph.total_km(), car_s, cur.x, cur.y]
-	_canvas.queue_redraw()
+	# Roads/labels redraw only on pan (> 0.25 px), zoom, resize, bg bake, or GPS change; the pulsing
+	# player marker lives on its own cheap layer and the cursor label above is a Label, so neither forces a road redraw.
+	var sig: Array = [_canvas.size, _canvas.bg_tex != null, GpsRoute.active, GpsRoute.reachable, GpsRoute.waypoint, GpsRoute.route_pts.size(), roundi(GpsRoute.remain_m)]
+	if sig != _drawn_sig or _cam_xz.distance_to(_drawn_cam) * _zoom > 0.25 or absf(_zoom - _drawn_zoom) > _zoom * 1e-4:
+		_drawn_sig = sig
+		_drawn_cam = _cam_xz
+		_drawn_zoom = _zoom
+		_canvas.queue_redraw()
+	_canvas.marker.queue_redraw()
 
 
 func _screen_to_world(screen_pt: Vector2) -> Vector2:
@@ -267,6 +279,11 @@ func _build_ui() -> void:
 	_canvas.mouse_filter = Control.MOUSE_FILTER_STOP
 	_canvas.gui_input.connect(_on_canvas_gui_input)
 	root.add_child(_canvas)
+	_canvas.marker = _PlayerLayer.new()
+	_canvas.marker.map = _canvas
+	_canvas.marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_canvas.marker.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_canvas.add_child(_canvas.marker)
 
 
 func _make_btn(txt: String, cb: Callable) -> Button:
@@ -294,6 +311,7 @@ class _FullMapCanvas extends Control:
 	var player_xz: Vector2 = Vector2.ZERO
 	var player_heading: float = 0.0
 	var pulse_t: float = 0.0
+	var marker: _PlayerLayer = null
 
 	func _world_to_screen(w: Vector2) -> Vector2:
 		return size * 0.5 + (w - cam_xz) * zoom
@@ -308,22 +326,31 @@ class _FullMapCanvas extends Control:
 		if bg_tex != null:
 			draw_texture_rect(bg_tex, Rect2(MapData.WORLD_MIN, MapData.WORLD_MAX - MapData.WORLD_MIN), false, Color(1.0, 1.0, 1.0, 0.92))
 
-		# Subtle 2 km coordinate grid
-		var grid_col := Color(1.0, 1.0, 1.0, 0.05)
-		var g_w: float = 1.0 / maxf(zoom, 0.01)
-		for gx: int in range(-14000, 16000, 2000):
-			draw_line(Vector2(float(gx), MapData.WORLD_MIN.y), Vector2(float(gx), MapData.WORLD_MAX.y), grid_col, g_w)
-		for gz: int in range(-10000, 12000, 2000):
-			draw_line(Vector2(MapData.WORLD_MIN.x, float(gz)), Vector2(MapData.WORLD_MAX.x, float(gz)), grid_col, g_w)
-
 		var view_half_m: Vector2 = half / maxf(zoom, 0.005)
 		var view_rect := Rect2(cam_xz - view_half_m, view_half_m * 2.0).grow(200.0)
+
+		# Subtle coordinate grid over the world bounds: 2 km, 5 km or 10 km, the finest step >= 150 px apart.
+		var grid_col := Color(1.0, 1.0, 1.0, 0.05)
+		var g_w: float = 1.0 / maxf(zoom, 0.01)
+		var g_step: float = 10000.0
+		for s: float in [2000.0, 5000.0]:
+			if s * zoom >= 150.0:
+				g_step = s
+				break
+		var g_lo: Vector2 = MapData.WORLD_MIN.max(view_rect.position)
+		var g_hi: Vector2 = MapData.WORLD_MAX.min(view_rect.end)
+		var gx: float = ceilf(g_lo.x / g_step) * g_step
+		while gx <= g_hi.x:
+			draw_line(Vector2(gx, MapData.WORLD_MIN.y), Vector2(gx, MapData.WORLD_MAX.y), grid_col, g_w)
+			gx += g_step
+		var gz: float = ceilf(g_lo.y / g_step) * g_step
+		while gz <= g_hi.y:
+			draw_line(Vector2(MapData.WORLD_MIN.x, gz), Vector2(MapData.WORLD_MAX.x, gz), grid_col, g_w)
+			gz += g_step
+
 		MapData.draw_river(self, zoom, view_rect)
 		var polys: Array[PackedVector2Array] = MapData.edges_coarse if zoom < 0.18 else MapData.edges_fine
-		var vis: PackedInt32Array = PackedInt32Array()
-		for e: int in polys.size():
-			if MapData.edge_rects[e].intersects(view_rect):
-				vis.append(e)
+		var vis: PackedInt32Array = MapData.query_edges(view_rect)
 
 		MapData.draw_roads(self, polys, vis, zoom, view_rect)
 		if GpsRoute.active:
@@ -387,27 +414,6 @@ class _FullMapCanvas extends Control:
 						draw_string(font, Vector2(rp.x - sz.x * 0.5 + 1.0, rp.y + asc * 0.36 + 1.0), rname, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, Color(0.0, 0.0, 0.0, 0.72))
 						draw_string(font, Vector2(rp.x - sz.x * 0.5, rp.y + asc * 0.36), rname, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, Color(0.80, 0.87, 0.95, 0.82))
 
-		# Player position + heading arrow
-		var p_scr: Vector2 = _world_to_screen(player_xz)
-		var pulse: float = fmod(pulse_t * 0.85, 1.0)
-		draw_arc(p_scr, 11.0 + 14.0 * pulse, 0.0, TAU, 28, Color(1.0, 0.502, 0.0, (1.0 - pulse) * 0.75), 2.0, true)
-		var p_outer := PackedVector2Array([
-			Vector2(0.0, -13.0).rotated(player_heading) + p_scr,
-			Vector2(9.5, 10.0).rotated(player_heading) + p_scr,
-			Vector2(0.0, 5.2).rotated(player_heading) + p_scr,
-			Vector2(-9.5, 10.0).rotated(player_heading) + p_scr,
-		])
-		var p_inner := PackedVector2Array([
-			Vector2(0.0, -10.5).rotated(player_heading) + p_scr,
-			Vector2(7.2, 8.0).rotated(player_heading) + p_scr,
-			Vector2(0.0, 4.0).rotated(player_heading) + p_scr,
-			Vector2(-7.2, 8.0).rotated(player_heading) + p_scr,
-		])
-		draw_colored_polygon(p_outer, Color(0.04, 0.05, 0.07, 0.98))
-		draw_colored_polygon(p_inner, Color(1.0, 0.502, 0.0, 1.0))
-		if font != null:
-			draw_string(font, p_scr + Vector2(-12.0, 24.0), "YOU", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.72, 0.30, 0.95))
-
 		if GpsRoute.active:
 			var wp: Vector2 = _world_to_screen(GpsRoute.waypoint)
 			if Rect2(Vector2(-30.0, -30.0), size + Vector2(60.0, 60.0)).has_point(wp):
@@ -467,3 +473,30 @@ class _FullMapCanvas extends Control:
 		draw_colored_polygon(n_tri, Color(1.0, 0.502, 0.0))
 		if font != null:
 			draw_string(font, comp + Vector2(-4.0, 12.0), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.92, 0.94, 0.98))
+
+
+## Player marker on its own layer: the pulse animates every frame without redrawing the roads underneath.
+class _PlayerLayer extends Control:
+	var map: _FullMapCanvas = null
+
+	func _draw() -> void:
+		var font: Font = ThemeDB.fallback_font
+		var p_scr: Vector2 = map._world_to_screen(map.player_xz)
+		var pulse: float = fmod(map.pulse_t * 0.85, 1.0)
+		draw_arc(p_scr, 11.0 + 14.0 * pulse, 0.0, TAU, 28, Color(1.0, 0.502, 0.0, (1.0 - pulse) * 0.75), 2.0, true)
+		var p_outer := PackedVector2Array([
+			Vector2(0.0, -13.0).rotated(map.player_heading) + p_scr,
+			Vector2(9.5, 10.0).rotated(map.player_heading) + p_scr,
+			Vector2(0.0, 5.2).rotated(map.player_heading) + p_scr,
+			Vector2(-9.5, 10.0).rotated(map.player_heading) + p_scr,
+		])
+		var p_inner := PackedVector2Array([
+			Vector2(0.0, -10.5).rotated(map.player_heading) + p_scr,
+			Vector2(7.2, 8.0).rotated(map.player_heading) + p_scr,
+			Vector2(0.0, 4.0).rotated(map.player_heading) + p_scr,
+			Vector2(-7.2, 8.0).rotated(map.player_heading) + p_scr,
+		])
+		draw_colored_polygon(p_outer, Color(0.04, 0.05, 0.07, 0.98))
+		draw_colored_polygon(p_inner, Color(1.0, 0.502, 0.0, 1.0))
+		if font != null:
+			draw_string(font, p_scr + Vector2(-12.0, 24.0), "YOU", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.72, 0.30, 0.95))

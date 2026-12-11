@@ -166,16 +166,20 @@ func _retire(t: TileNode) -> void:
 		_free_q.append(t)
 
 
+## At most one TileNode.setup per frame: setup is unbudgeted (unlike _apply), and a tile-centre
+## crossing retires a whole far ring at once, so several FULL results used to land in one frame.
+## Held-back results keep their job in _jobs, which also throttles _submit (MAX_JOBS backpressure).
 func _collect() -> void:
 	_mutex.lock()
 	var res: Array[Array] = _results
 	_results = []
 	_mutex.unlock()
+	var built: bool = false
+	var keep: Array[Array] = []
 	for r: Array in res:
-		if not WorkerThreadPool.is_task_completed(_jobs[r[0]]):
-			_mutex.lock()  # result pushed but the task has not returned yet: next frame, no blocking
-			_results.append(r)
-			_mutex.unlock()
+		# already built one this frame, or result pushed but the task has not returned yet: next frame, no blocking
+		if built or not WorkerThreadPool.is_task_completed(_jobs[r[0]]):
+			keep.append(r)
 			continue
 		WorkerThreadPool.wait_for_task_completion(_jobs[r[0]])
 		_jobs.erase(r[0])
@@ -192,6 +196,12 @@ func _collect() -> void:
 		add_child(t)
 		s.next = t
 		_applying.append(t)
+		built = true
+	if not keep.is_empty():
+		_mutex.lock()
+		keep.append_array(_results)  # held-back first, keeps FIFO with anything workers pushed meanwhile
+		_results = keep
+		_mutex.unlock()
 
 
 func _dist(key: Vector2i) -> int:

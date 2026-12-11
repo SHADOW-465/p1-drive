@@ -61,6 +61,14 @@ static var towns: Array[Dictionary] = []
 ## Map-only markers (no in-world object yet): an event site at each town and a petrol station beside it.
 static var pois: Array[Dictionary] = []
 
+## Spatial hash over WORLD_MIN..MAX: each cell lists the edges whose rect touches it (built once in ensure_roads).
+const CELL_M: float = 2048.0
+static var _cells: Array[PackedInt32Array] = []
+static var _cells_w: int = 0
+static var _cells_h: int = 0
+static var _edge_stamp: PackedInt32Array = PackedInt32Array()
+static var _query_id: int = 0
+
 static var _roads_ready: bool = false
 static var _bg_started: bool = false
 static var _bg_task_id: int = -1
@@ -87,6 +95,7 @@ static func ensure_roads() -> void:
 		edges_fine[e] = fine
 		edges_coarse[e] = coarse
 		edge_rects[e] = _calc_rect(fine)
+	_build_cells()
 
 	roundabouts.clear()
 	for nid: int in RoadGraph.nodes.size():
@@ -122,6 +131,54 @@ static func ensure_roads() -> void:
 			pois.append({"kind": "petrol", "pos": tp + Vector2(190.0, 120.0)})
 
 
+static func _build_cells() -> void:
+	var span: Vector2 = WORLD_MAX - WORLD_MIN
+	_cells_w = maxi(1, ceili(span.x / CELL_M))
+	_cells_h = maxi(1, ceili(span.y / CELL_M))
+	var tmp: Array = []
+	tmp.resize(_cells_w * _cells_h)
+	for i: int in tmp.size():
+		tmp[i] = []
+	for e: int in edge_rects.size():
+		var r: Rect2i = _cell_range(edge_rects[e])
+		for cy: int in range(r.position.y, r.end.y):
+			for cx: int in range(r.position.x, r.end.x):
+				(tmp[cy * _cells_w + cx] as Array).append(e)
+	_cells.resize(tmp.size())
+	for i: int in tmp.size():
+		_cells[i] = PackedInt32Array(tmp[i] as Array)
+	_edge_stamp = PackedInt32Array()
+	_edge_stamp.resize(edge_rects.size())
+	_query_id = 0
+
+
+## Cells covered by rect, clamped to the grid (edges/views past the world edge land in border cells).
+static func _cell_range(r: Rect2) -> Rect2i:
+	var x0: int = clampi(floori((r.position.x - WORLD_MIN.x) / CELL_M), 0, _cells_w - 1)
+	var y0: int = clampi(floori((r.position.y - WORLD_MIN.y) / CELL_M), 0, _cells_h - 1)
+	var x1: int = clampi(floori((r.end.x - WORLD_MIN.x) / CELL_M), 0, _cells_w - 1)
+	var y1: int = clampi(floori((r.end.y - WORLD_MIN.y) / CELL_M), 0, _cells_h - 1)
+	return Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+
+
+## Edge ids whose rect intersects view (each once), via the spatial hash instead of scanning every edge_rect.
+static func query_edges(view: Rect2) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	if _cells.is_empty():
+		return out
+	_query_id += 1
+	var r: Rect2i = _cell_range(view)
+	for cy: int in range(r.position.y, r.end.y):
+		for cx: int in range(r.position.x, r.end.x):
+			for e: int in _cells[cy * _cells_w + cx]:
+				if _edge_stamp[e] == _query_id:
+					continue
+				_edge_stamp[e] = _query_id
+				if edge_rects[e].intersects(view):
+					out.append(e)
+	return out
+
+
 static func draw_river(ci: CanvasItem, px_per_m: float, vis_rect: Rect2) -> void:
 	if river_pts.size() < 2:
 		return
@@ -142,10 +199,14 @@ static func draw_river(ci: CanvasItem, px_per_m: float, vis_rect: Rect2) -> void
 ## commands on the 2200-edge OSM map, each with its own GPU buffer, past the Vulkan allocation limit (VkResult -10).
 static func draw_roads(ci: CanvasItem, polys: Array[PackedVector2Array], vis: PackedInt32Array, px_per_m: float, vis_rect: Rect2) -> void:
 	var min_px: PackedFloat32Array = PackedFloat32Array([4.0, 2.4, 2.1, 2.8, 1.8, 1.4])
+	# Far zoom LOD: only HIGHWAY (motorway/trunk) keeps casing + full width; the rest is one thin 1 px fill pass.
+	var far: bool = px_per_m < 0.05
 	# Pass 1: road dark casing (elevated bridges/overpasses use slightly stronger steel deck casing)
 	var batch: Dictionary = {}
 	for e: int in vis:
 		var t: int = edge_types[e]
+		if far and t != RoadGraph.HIGHWAY:
+			continue
 		var ek: int = edge_kinds[e] if e < edge_kinds.size() else RoadGraph.KIND_ROAD
 		var paved: float = RoadGraph.e_width[e] if e < RoadGraph.e_width.size() else RoadGraph.WIDTH[t]
 		var w_fill: float = maxf(paved * 1.05, min_px[t] / px_per_m)
@@ -166,6 +227,9 @@ static func draw_roads(ci: CanvasItem, polys: Array[PackedVector2Array], vis: Pa
 				col = col.darkened(0.42)
 			elif ek == RoadGraph.KIND_BRIDGE or ek == RoadGraph.KIND_OVERPASS:
 				col = col.lerp(Color(0.98, 0.99, 1.0), 0.25)
+			if far and t_ord != RoadGraph.HIGHWAY:
+				w = 1.0 / px_per_m
+				col.a = 0.6
 			_batch_add(batch, polys[e], col, w)
 			if t_ord == RoadGraph.HIGHWAY and px_per_m >= 0.09:
 				_batch_add(batch, polys[e], Color(0.18, 0.14, 0.08, 0.55), maxf(1.4, 1.0 / px_per_m))
@@ -417,6 +481,13 @@ static func self_check() -> String:
 				return "nan polyline %d" % e
 	if pts >= dense:
 		return "simplify did not drop points (%d >= %d)" % [pts, dense]
+	var q_view := Rect2(edge_rects[edge_rects.size() >> 1].get_center() - Vector2(1500.0, 900.0), Vector2(3000.0, 1800.0))
+	var brute: int = 0
+	for r: Rect2 in edge_rects:
+		if r.intersects(q_view):
+			brute += 1
+	if query_edges(q_view).size() != brute:
+		return "spatial hash %d != scan %d" % [query_edges(q_view).size(), brute]
 	if OsmWorld.enabled:
 		if OsmWorld.DIR == OsmWorld.MAP_DIRS["triland"]:
 			if nearest_region_name(Vector2(10600.0, -2400.0)) != "TOKYO GINZA C1":
