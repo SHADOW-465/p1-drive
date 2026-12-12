@@ -16,7 +16,9 @@ import sys
 from collections import defaultdict
 
 GAP = 6.5
-CLEAR_MIN = 5.5  # crossings closer than this vertically are re-lifted to GAP (a car + deck needs ~5 m)
+CLEAR_MIN = 5.5
+LEVEL_DY = 2.5  # unliftable crossings closer than this become one at-grade crossing
+LEVEL_R = 45.0  # crossings closer than this vertically are re-lifted to GAP (a car + deck needs ~5 m)
 PLATEAU = 20.0
 RAMP = 100.0
 JUNCTION_R = 30.0
@@ -141,9 +143,59 @@ def main(path):
             edges[e]["kind"] = "bridge"
             edges[e]["elevated"] = True
             bridges += 1
+    leveled = level_crossings(nodes, edges, grid)
     with open(path, "w") as f:
         json.dump(net, f, separators=(",", ":"))
-    print("RETAG crossings %d lifted_edges %d bridge_edges %d" % (len(crossings), len(raised_edges), bridges))
+    print("RETAG crossings %d lifted_edges %d bridge_edges %d leveled %d" % (len(crossings), len(raised_edges), bridges, leveled))
+
+
+def level_crossings(nodes, edges, grid):
+    """Crossings still within LEVEL_DY after lifting (no lift possible: a ramp joins the two roads nearby) become one
+    flat at-grade crossing: both edges blend to the mean height at P, the blend ending before either end node."""
+    done = set()
+    count = 0
+    for segs in grid.values():
+        for x in range(len(segs)):
+            ea, sa = segs[x]
+            for y in range(x + 1, len(segs)):
+                eb, sb = segs[y]
+                if ea == eb or (min(ea, eb), max(ea, eb)) in done:
+                    continue
+                A, B = edges[ea], edges[eb]
+                if A["kind"] != "road" or B["kind"] != "road" or {A["a"], A["b"]} & {B["a"], B["b"]}:
+                    continue
+                pa, qa = A["pts"][sa], A["pts"][sa + 1]
+                pb, qb = B["pts"][sb], B["pts"][sb + 1]
+                c = seg_cross(pa, qa, pb, qb)
+                if c is None:
+                    continue
+                t, u, d1x, d1z, d2x, d2z = c
+                ya = pa[1] + (qa[1] - pa[1]) * t
+                yb = pb[1] + (qb[1] - pb[1]) * u
+                if not 0.15 < abs(ya - yb) < LEVEL_DY:
+                    continue
+                P = (pa[0] + d1x * t, pa[2] + d1z * t)
+                ym = 0.5 * (ya + yb)
+                ok = True
+                plan = []
+                for e, y0 in ((ea, ya), (eb, yb)):
+                    ends = min(math.hypot(nodes[n]["p"][0] - P[0], nodes[n]["p"][2] - P[1]) for n in (edges[e]["a"], edges[e]["b"]))
+                    r = min(LEVEL_R, ends * 0.9)
+                    if r < 8.0:
+                        ok = False
+                        break
+                    plan.append((e, ym - y0, r))
+                if not ok:
+                    continue
+                done.add((min(ea, eb), max(ea, eb)))
+                for e, dy, r in plan:
+                    for p in edges[e]["pts"]:
+                        dd = math.hypot(p[0] - P[0], p[2] - P[1])
+                        if dd < r:
+                            w = 1.0 if dd < 3.0 else 0.5 + 0.5 * math.cos(math.pi * (dd - 3.0) / (r - 3.0))
+                            p[1] = round(p[1] + dy * w, 2)
+                count += 1
+    return count
 
 
 def _self_check():
