@@ -9,6 +9,7 @@ extends Node
 const SPACING: float = 16.0
 const UP: int = 4  # int(OsmWorld.lattice / SPACING)
 const CARVE_DEPTH: float = 0.35  ## ground under a road sits this far below its drivable surface
+const FILL_MAX: float = 8.0  ## ground up to this far below a road is filled up to it (embankment); deeper stays a gap
 
 var terrain: Terrain3D
 var _img: Image
@@ -110,7 +111,7 @@ func _cached_ground() -> Image:
 	var ctx := HashingContext.new()
 	ctx.start(HashingContext.HASH_MD5)
 	ctx.update(OsmWorld.terrain.to_byte_array())
-	ctx.update(var_to_bytes([OsmWorld.n, OsmWorld.origin, SPACING, UP, CARVE_DEPTH, 2]))
+	ctx.update(var_to_bytes([OsmWorld.n, OsmWorld.origin, SPACING, UP, CARVE_DEPTH, FILL_MAX, 3]))
 	for e: int in RoadGraph.e_pts.size():
 		ctx.update(RoadGraph.e_pts[e].to_byte_array())
 		ctx.update(RoadGraph.e_bank[e].to_byte_array())
@@ -169,6 +170,14 @@ func _upsample() -> Image:
 ## through lanes and launched the car. Sink every vertex within a road's half-width + one cell to CARVE_DEPTH under the
 ## (banked) surface, so every triangle under the slab is below it. Bridges and tunnels keep the ground as it is.
 func _carve_roads(h: PackedFloat32Array, m: int) -> void:
+	_bench_roads(h, m, true)
+	_bench_roads(h, m, false)
+
+
+## fill: raise ground that lies up to FILL_MAX under a road's bench to it (the short road edge meets ground instead of
+## floating over an embankment gap). Then the cut pass lowers everything over the bench: where roads cross the lower
+## one wins, so a fill never buries a road.
+func _bench_roads(h: PackedFloat32Array, m: int, fill: bool) -> void:
 	var o: float = OsmWorld.origin
 	var inv: float = 1.0 / SPACING
 	for e: int in RoadGraph.e_pts.size():
@@ -196,7 +205,10 @@ func _carve_roads(h: PackedFloat32Array, m: int) -> void:
 					var lat: float = clampf(dx * rt.x + dz * rt.y, -hw, hw)
 					var cap: float = c.y + lat * tb - CARVE_DEPTH
 					var idx: int = j * m + k
-					if h[idx] > cap:
+					if fill:
+						if h[idx] < cap and h[idx] > cap - FILL_MAX:
+							h[idx] = cap
+					elif h[idx] > cap:
 						h[idx] = cap
 
 

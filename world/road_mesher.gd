@@ -6,8 +6,10 @@ extends RefCounted
 
 const OFF: float = 0.35  # terrain sits this far below the road surface
 const CAP_OFF: float = 0.6  # every terrain vertex in a clear corridor (+1.5 cells) sits at least this far under it
-const VERGE_W: float = 2.5
-const VERGE_DROP: float = 0.6
+## Road edge down to the Terrain3D bench (T3dBridge.CARVE_DEPTH under the surface): a short neat drop, not the 2.5 m
+## dirt slope the old tile terrain needed to hide its seams.
+const VERGE_W: float = 0.8
+const VERGE_DROP: float = 0.32
 const SIDEWALK: float = 2.5
 const KERB: float = 0.15
 const KERB_W: float = 0.25
@@ -967,8 +969,9 @@ static func _thru_surface_y(thru: Vector2i, node: int, q: Vector3) -> float:
 			var c := a + ab * u
 			var rt: Vector3 = RoadGraph.tangent(t, i0).cross(Vector3.UP).normalized()
 			var lat: float = (q.x - c.x) * rt.x + (q.z - c.y) * rt.z
+			# True distance to the polyline: a lateral test alone took a point 15 m behind the node as "on the road".
 			var off_d: float = (Vector2(q.x, q.z) - c).length()
-			if off_d >= best_d or absf(lat) > RoadGraph.side_hw(t, i0, signf(lat), hw) + 0.3:
+			if off_d >= best_d or off_d > RoadGraph.side_hw(t, i0, signf(lat), hw) + 0.3:
 				continue
 			best_d = off_d
 			best_y = lerpf(pts[i0].y, pts[i1].y, u) + lat * tan(lerpf(RoadGraph.bank(t, i0), RoadGraph.bank(t, i1), u))
@@ -1606,16 +1609,14 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 			var ae: int = arm["e"]
 			if ae == thru.x or ae == thru.y:
 				continue
-			# Only an arm whose cut centre has not left the through road (a short connector); then all three points, or
-			# the ring tears: an arm running alongside at a shallow angle has one corner inside and a 1 m twist.
-			if is_nan(_thru_surface_y(thru, node, arm["p"])):
+			# Only an arm whose cut centre has not left the through road (a short connector), and the whole ring moved by the
+			# centre's offset: seating each corner on its own tore the ring (one corner on a banked arm, one not: 0.5-1 m twists).
+			var ty: float = _thru_surface_y(thru, node, arm["p"])
+			if is_nan(ty):
 				continue
+			var dy: float = ty - (arm["p"] as Vector3).y
 			for key: String in ["p", "l", "r"]:
-				var q: Vector3 = arm[key]
-				var ty: float = _thru_surface_y(thru, node, q)
-				if not is_nan(ty):
-					q.y = ty
-					arm[key] = q
+				arm[key] = (arm[key] as Vector3) + Vector3(0.0, dy, 0.0)
 
 	var asphalt: Color = _vcol(RoadGraph.CITY if is_city else any_type, 0.0, 0.0)
 	var c_idx: int = verts.size()
