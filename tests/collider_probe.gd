@@ -43,6 +43,9 @@ func _physics_process(_dt: float) -> void:
 
 
 func _scan() -> void:
+	if Settings.has_arg("--t3d"):
+		_t3d_audit()
+		return
 	var nr: PackedStringArray = Settings.arg_value("--near", "").split(",", false)
 	if nr.size() == 2:
 		var c := Vector2(float(nr[0]), float(nr[1]))
@@ -138,3 +141,42 @@ func _walls(space: PhysicsDirectSpaceState3D, dir: Vector2, nrm: Vector2) -> voi
 					print("   face %d: %s %s %s n %s" % [fi, str(Origin.to_world(xf * f[fi * 3]).snapped(Vector3.ONE * 0.01)), str(Origin.to_world(xf * f[fi * 3 + 1]).snapped(Vector3.ONE * 0.01)), str(Origin.to_world(xf * f[fi * 3 + 2]).snapped(Vector3.ONE * 0.01)), str((hit["normal"] as Vector3).snapped(Vector3.ONE * 0.01))])
 		m += float(Settings.arg_value("--res", "1.0"))
 	print("COLLIDER PROBE walls done, %d hits" % hits)
+
+
+## Every road sample across the map: does the Terrain3D ground rise above the drivable surface (centre and +-0.8 hw)?
+func _t3d_audit() -> void:
+	var br := main.get_node_or_null(^"T3dBridge") as T3dBridge
+	if br == null:
+		print("T3D AUDIT: no T3dBridge")
+		return
+	var n: int = 0
+	var poke: int = 0
+	var poke30: int = 0
+	var worst: Array = []
+	for e: int in RoadGraph.e_pts.size():
+		if RoadGraph.e_elev[e] != 0 or RoadGraph.e_kind[e] == RoadGraph.KIND_TUNNEL:
+			continue
+		var pts: PackedVector3Array = RoadGraph.e_pts[e]
+		var hw: float = RoadGraph.e_width[e] * 0.5
+		for i: int in range(0, pts.size(), 2):
+			var rt: Vector3 = RoadGraph.right(e, i)
+			for f: float in [-0.8, 0.0, 0.8]:
+				var q: Vector3 = pts[i] + rt * (f * hw)
+				var h: float = br.height(q.x, q.z)
+				if is_nan(h):
+					continue
+				n += 1
+				var d: float = h - q.y
+				if d > 0.05:
+					poke += 1
+					if d > 0.3:
+						poke30 += 1
+					if worst.size() < 400 or d > float(worst[worst.size() - 1][0]):
+						worst.append([d, q, e])
+						if worst.size() > 800:
+							worst.sort_custom(func(x: Array, y: Array) -> bool: return x[0] > y[0])
+							worst.resize(400)
+	worst.sort_custom(func(x: Array, y: Array) -> bool: return x[0] > y[0])
+	print("T3D AUDIT samples %d poke>5cm %d (%.2f%%) poke>30cm %d" % [n, poke, 100.0 * poke / maxf(n, 1), poke30])
+	for w_i: int in mini(15, worst.size()):
+		print("  %.2f m at %s edge %d" % [worst[w_i][0], str((worst[w_i][1] as Vector3).snapped(Vector3.ONE * 0.1)), worst[w_i][2]])

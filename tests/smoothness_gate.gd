@@ -22,6 +22,12 @@ const CRUISE_ROUTES: Array[Dictionary] = [
 	{"name": "cruise_e102", "pos": Vector3(2129.4, 239.0, 9504.5), "dir": 1, "seconds": 50.0, "min_kmh": 200.0, "min_tiles": 3},
 	{"name": "cruise_e102_back", "pos": Vector3(2129.4, 239.0, 9504.5), "dir": -1, "seconds": 50.0, "min_kmh": 200.0, "min_tiles": 3},
 	{"name": "cruise_flyover", "pos": Vector3(-3170.7, 191.6, 6916.0), "dir": 1, "seconds": 40.0, "min_kmh": 200.0, "min_tiles": 2},
+	{"name": "cruise_e89_west", "pos": Vector3(-17893.5, 146.1, 10218.3), "dir": 1, "seconds": 40.0, "min_kmh": 110.0, "min_tiles": 2},
+	{"name": "cruise_hw_east", "pos": Vector3(9774.5, 316.9, -4742.0), "dir": 1, "seconds": 40.0, "min_kmh": 180.0, "min_tiles": 2},
+	{"name": "cruise_hw_west", "pos": Vector3(-20111.2, 149.8, 1357.3), "dir": -1, "seconds": 40.0, "min_kmh": 180.0, "min_tiles": 2},
+	{"name": "cruise_country_nw", "pos": Vector3(-24029.7, 163.1, 16202.0), "dir": 1, "seconds": 40.0, "min_kmh": 110.0, "min_tiles": 2},
+	{"name": "cruise_hw_far_west", "pos": Vector3(-28791.4, 102.8, -1224.4), "dir": 1, "seconds": 40.0, "min_kmh": 180.0, "min_tiles": 2},
+	{"name": "cruise_hw_mid", "pos": Vector3(8622.8, 336.6, 1908.9), "dir": -1, "seconds": 40.0, "min_kmh": 180.0, "min_tiles": 2},
 ]
 var routes: Array[Dictionary] = ROUTES
 

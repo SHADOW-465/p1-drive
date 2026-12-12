@@ -45,6 +45,7 @@ var edge_idx: int = 0
 var repath_timer: float = 0.0
 var stuck_timer: float = 0.0
 var snap_back_count: int = 0
+var wants_respawn: bool = false  ## stuck: PoliceManager replaces it out of sight
 var hit_dir: Vector3 = Vector3.ZERO  ## set while touching the player: cruiser -> player, closing speed in hit_dv
 var hit_dv: float = 0.0
 var wall_hits: int = 0
@@ -674,10 +675,9 @@ func step(dt: float, player_w: Vector3, player_fwd: Vector3, player_speed: float
 		else:
 			stuck_timer += dt
 			if stuck_timer > STUCK_TIME:
-				_snap_back_to_road(p_edge, p_idx)
+				wants_respawn = true  # no teleport in front of the player: the manager drops it and spawns a fresh one out of view
 				stuck_timer = 0.0
 				_stuck_anchor = world_pos
-				snap_back_count += 1
 	else:
 		stuck_timer = 0.0
 		_stuck_anchor = world_pos

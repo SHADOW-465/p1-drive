@@ -847,6 +847,22 @@ static func divided(edge: int) -> bool:
 
 ## Keep each OSM carriageway's collider on its own side of the gap. Ways that share a node
 ## are junctions (already inset), except along the run far from that node.
+## XZ distance from p to the polyline segments either side of sample i.
+static func _seg_dist_xz(p: Vector3, pts: PackedVector3Array, i: int) -> float:
+	var best: float = Vector2(pts[i].x - p.x, pts[i].z - p.z).length()
+	for j: int in [i - 1, i + 1]:
+		if j < 0 or j >= pts.size():
+			continue
+		var a := Vector2(pts[i].x, pts[i].z)
+		var ab := Vector2(pts[j].x, pts[j].z) - a
+		var l2: float = ab.length_squared()
+		if l2 < 1e-6:
+			continue
+		var t: float = clampf((Vector2(p.x, p.z) - a).dot(ab) / l2, 0.0, 1.0)
+		best = minf(best, (a + ab * t - Vector2(p.x, p.z)).length())
+	return best
+
+
 static func _fit_carriageways() -> void:
 	e_cap = []
 	e_side = []
@@ -898,8 +914,10 @@ static func _fit_carriageways() -> void:
 							continue
 						if absf(fwd.dot(tangent(item.x, item.y))) < 0.9:
 							continue  # crossing or diverging arm, not a parallel carriageway
-						var dist: float = Vector2(q.x - p.x, q.z - p.z).length()
-						if dist > 1.2 and ph + oph - dist > 3.0 and dist < best:
+						# Distance to the twin's polyline, not its nearest sample: point spacing made the two sides disagree near
+						# the threshold, so one slab was capped and its twin kept full width over the first one's lane.
+						var dist: float = _seg_dist_xz(p, e_pts[item.x], item.y)
+						if dist > 1.2 and ph + oph - dist > 0.5 and dist < best:
 							best = dist
 							best_lat = (q - p).dot(rt)
 			if best < 1.0e5:
