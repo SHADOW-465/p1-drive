@@ -1065,36 +1065,40 @@ func _collide_and_move(prev_w: Vector3, prev_fwd: Vector3, prev_xf: Transform3D,
 					wall_n += hn.normalized()
 					hit_wall = true
 
-		# Backstop ray at barrier mid-height (0.65 m): guarantees center never crosses a 0-thickness barrier sheet
+		# Backstop rays (0.35 and 0.65 m up, through the box's reach ahead of the centre): the box never enters a 0-thickness
+		# barrier sheet. From the centre only, a cruiser pressed against a sheet crept its nose in and slid out the far side.
 		var space: PhysicsDirectSpaceState3D = _collider.get_world_3d().direct_space_state
-		if space != null and prev_xf.origin.distance_squared_to(resolved_local) > 1e-6:
+		var step_vec := Vector3(resolved_local.x - prev_xf.origin.x, 0.0, resolved_local.z - prev_xf.origin.z)
+		var step_len: float = step_vec.length()
+		if space != null and step_len > 1e-4:
 			var excl: Array[RID] = _build_exclude_rids()
-			var ray_from: Vector3 = prev_xf.origin + Vector3(0.0, 0.65, 0.0)
-			var ray_to: Vector3 = resolved_local + Vector3(0.0, 0.65, 0.0)
-			var rq: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ray_from, ray_to, 1, excl)
-			rq.hit_back_faces = true
-			rq.hit_from_inside = false
-			var rh: Dictionary = space.intersect_ray(rq)
-			if not rh.is_empty():
-				var rhn: Vector3 = rh["normal"] as Vector3
-				if rhn.y <= 0.7:
-					var rhp: Vector3 = rh["position"] as Vector3
-					var h_rhn := Vector3(rhn.x, 0.0, rhn.z)
-					if h_rhn.length_squared() > 1e-4:
-						h_rhn = h_rhn.normalized()
-						wall_n += h_rhn
-					var step_vec := Vector3(resolved_local.x - prev_xf.origin.x, 0.0, resolved_local.z - prev_xf.origin.z)
-					var step_len: float = step_vec.length()
-					if step_len > 1e-4:
-						var hit_dist: float = Vector3(rhp.x - prev_xf.origin.x, 0.0, rhp.z - prev_xf.origin.z).length()
-						var safe_dist: float = maxf(hit_dist - CAR_HALF_W, 0.0)
-						var clamped_ratio: float = clampf(safe_dist / step_len, 0.0, 1.0)
-						resolved_local.x = lerpf(prev_xf.origin.x, resolved_local.x, clamped_ratio)
-						resolved_local.z = lerpf(prev_xf.origin.z, resolved_local.z, clamped_ratio)
-					else:
-						resolved_local.x = prev_xf.origin.x
-						resolved_local.z = prev_xf.origin.z
-					hit_wall = true
+			var mdir: Vector3 = step_vec / step_len
+			var rt_h := Vector3(-prev_fwd.z, 0.0, prev_fwd.x)
+			var reach: float = absf(mdir.dot(prev_fwd)) * _box_shape.size.z * 0.5 + absf(mdir.dot(rt_h)) * _box_shape.size.x * 0.5 + 0.1
+			var best_d: float = INF
+			var best_n := Vector3.ZERO
+			for ray_h: float in [0.35, 0.65]:
+				var ray_from: Vector3 = prev_xf.origin + Vector3(0.0, ray_h, 0.0)
+				var ray_to: Vector3 = resolved_local + mdir * reach + Vector3(0.0, ray_h, 0.0)
+				var rq: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ray_from, ray_to, 1, excl)
+				rq.hit_back_faces = true
+				rq.hit_from_inside = false
+				var rh: Dictionary = space.intersect_ray(rq)
+				if rh.is_empty() or (rh["normal"] as Vector3).y > 0.7:
+					continue
+				var rhp: Vector3 = rh["position"] as Vector3
+				var hd: float = Vector3(rhp.x - prev_xf.origin.x, 0.0, rhp.z - prev_xf.origin.z).length()
+				if hd < best_d:
+					best_d = hd
+					best_n = rh["normal"] as Vector3
+			if best_d < INF:
+				var h_rhn := Vector3(best_n.x, 0.0, best_n.z)
+				if h_rhn.length_squared() > 1e-4:
+					wall_n += h_rhn.normalized()
+				var clamped_ratio: float = clampf(maxf(best_d - reach, 0.0) / step_len, 0.0, 1.0)
+				resolved_local.x = lerpf(prev_xf.origin.x, resolved_local.x, clamped_ratio)
+				resolved_local.z = lerpf(prev_xf.origin.z, resolved_local.z, clamped_ratio)
+				hit_wall = true
 
 	world_pos = Origin.to_world(resolved_local)
 	world_pos.y = next_y
