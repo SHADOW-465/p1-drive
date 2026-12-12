@@ -25,6 +25,10 @@ const CRIME_HIT_DROP: float = 5.0  ## m/s lost in one physics tick that counts a
 const CRIME_HIT_R: float = 6.0
 const RAM_MAX_DV: float = 9.0  ## m/s cap on the speed a cruiser hit adds to the player
 const RAM_SHARE: float = 0.5
+const ROADBLOCK_HEAT: int = 4  ## from this many stars, parked cruisers block the road ahead
+const ROADBLOCK_EVERY: float = 25.0
+const ROADBLOCK_AHEAD: Vector2 = Vector2(250.0, 350.0)  ## metres along the player's carriageway
+const ROADBLOCK_CARS: int = 2
 const STUCK_DROP_DIST: float = 40.0  ## a stuck cruiser further than this is despawned and respawned behind the player
 const MAX_CRUISERS: int = 3
 const MEDIUM_MAX_CRUISERS: int = 2
@@ -75,6 +79,8 @@ var _spawn_cool: float = 0.0
 var _flash_t: float = 0.0
 var _prev_speed: float = 0.0
 var _crime_cool: float = 0.0
+var _roadblock: Array[PoliceCar] = []  ## parked across the road ahead; no AI, just bodies
+var _roadblock_cool: float = 0.0
 
 
 func _ready() -> void:
@@ -99,7 +105,7 @@ func _init_multimesh() -> void:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = false
-	mm.instance_count = MAX_CRUISERS
+	mm.instance_count = MAX_CRUISERS + ROADBLOCK_CARS
 	mm.visible_instance_count = 0
 	mm.mesh = PoliceCar.real_mesh()
 
@@ -211,15 +217,17 @@ func clear_chase() -> void:
 
 
 func _despawn_all() -> void:
-	for pc: PoliceCar in _cruisers:
+	for pc: PoliceCar in _cruisers + _roadblock:
 		if is_instance_valid(pc):
 			pc.queue_free()
 	_cruisers.clear()
+	_roadblock.clear()
+	_roadblock_cool = 0.0
 	_sync_multimesh()
 
 
 func _on_origin_shift(d: Vector3) -> void:
-	for pc: PoliceCar in _cruisers:
+	for pc: PoliceCar in _cruisers + _roadblock:
 		if is_instance_valid(pc):
 			pc.apply_origin_shift(d)
 	_sync_multimesh()
@@ -329,6 +337,8 @@ func _physics_process(dt: float) -> void:
 			var body := car as RigidBody3D
 			body.apply_central_impulse(pc.hit_dir * body.mass * minf(pc.hit_dv, RAM_MAX_DV) * RAM_SHARE)
 		min_dist = minf(min_dist, pc.world_pos.distance_to(player_w))
+
+	_update_roadblock(dt, player_w, player_fwd, p_edge, p_idx, evading)
 
 	# Stuck cruisers are replaced out of sight instead of teleporting back onto the road in view.
 	for k: int in range(_cruisers.size() - 1, -1, -1):
@@ -664,14 +674,52 @@ func _walk_carriageway_cands(start_e: int, start_i: int, step_dir: int, min_d: f
 	return out
 
 
+## 4+ stars: every ROADBLOCK_EVERY s, park ROADBLOCK_CARS cruisers across the player's lanes ROADBLOCK_AHEAD up the
+## carriageway (GTA). Dropped once the player is past it or far away.
+func _update_roadblock(dt: float, player_w: Vector3, player_fwd: Vector3, p_edge: int, p_idx: int, evading: bool) -> void:
+	for k: int in range(_roadblock.size() - 1, -1, -1):
+		var rb: PoliceCar = _roadblock[k]
+		var rel: Vector3 = rb.world_pos - player_w
+		if rel.length() > 450.0 or (rel.length() > 60.0 and rel.dot(player_fwd) < 0.0):
+			_roadblock.remove_at(k)
+			rb.queue_free()
+	if heat < ROADBLOCK_HEAT or evading or not _roadblock.is_empty() or p_edge < 0:
+		return
+	_roadblock_cool -= dt
+	if _roadblock_cool > 0.0:
+		return
+	_roadblock_cool = ROADBLOCK_EVERY
+	var pi: int = clampi(p_idx, 0, RoadGraph.e_pts[p_edge].size() - 1)
+	var p_tan: Vector3 = RoadGraph.tangent(p_edge, pi)
+	var p_dir: int = 1 if (p_tan.x * player_fwd.x + p_tan.z * player_fwd.z) >= 0.0 else -1
+	var cands: Array[Vector3i] = _walk_carriageway_cands(p_edge, pi, p_dir, ROADBLOCK_AHEAD.x, ROADBLOCK_AHEAD.y, player_w, ROADBLOCK_AHEAD.x * ROADBLOCK_AHEAD.x, false)
+	if cands.is_empty():
+		return
+	var c: Vector3i = cands[0]
+	var centre: Vector3 = RoadGraph.e_pts[c.x][c.y]
+	var rt: Vector3 = RoadGraph.right(c.x, c.y)
+	rt.y = 0.0
+	rt = rt.normalized()
+	var tan_v: Vector3 = RoadGraph.tangent(c.x, c.y) * float(c.z)
+	tan_v.y = 0.0
+	var lane: float = float(c.z) * RoadGraph.lane_offset(c.x, c.y, c.z)
+	for n: int in ROADBLOCK_CARS:
+		var side: float = -1.0 if n == 0 else 1.0
+		var pos: Vector3 = centre + rt * (lane + side * 1.7)
+		var pc := PoliceCar.new()
+		add_child(pc)
+		pc.setup(MAX_CRUISERS + n, pos, (rt * side + tan_v.normalized() * 0.35).normalized(), 0.0, c.x, c.y)
+		_roadblock.append(pc)
+
+
 func _sync_multimesh() -> void:
 	if _cruiser_mmi == null:
 		return
 	var mm: MultiMesh = _cruiser_mmi.multimesh
 	var vis: int = 0
 	var bounds := AABB()
-	for pc: PoliceCar in _cruisers:
-		if not is_instance_valid(pc) or vis >= MAX_CRUISERS:
+	for pc: PoliceCar in _cruisers + _roadblock:
+		if not is_instance_valid(pc) or vis >= MAX_CRUISERS + ROADBLOCK_CARS:
 			continue
 		mm.set_instance_transform(vis, pc.local_xf)
 		var b := AABB(pc.local_xf.origin - Vector3(4.0, 2.0, 4.0), Vector3(8.0, 5.0, 8.0))

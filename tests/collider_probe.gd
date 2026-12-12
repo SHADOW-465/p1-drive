@@ -257,6 +257,8 @@ func _audit_tick() -> void:
 			var h: Dictionary = space.intersect_ray(rq)
 			if not h.is_empty() and absf((h["normal"] as Vector3).y) < 0.7:
 				var hp: Vector3 = Origin.to_world(h["position"])
+				if RoadGraph.e_type[e] == RoadGraph.HIGHWAY and not RoadGraph.divided(e) and absf((hp - q).dot(rt)) < 0.5:
+					continue  # the designed centre median of an undivided motorway
 				print("WALL IN LANE edge %d i %d type %d at %s lat %.1f (hw %.1f/%.1f) %s" % [e, i, RoadGraph.e_type[e], str(hp.snapped(Vector3.ONE * 0.1)), (hp - q).dot(rt), hl + 0.6, hr + 0.6, (h["collider"] as Node).name])
 				_aud_hits += 1
 	_aud_done += 1

@@ -135,6 +135,7 @@ func _ready() -> void:
 	for _t: int in 90:
 		await get_tree().physics_frame
 	_check(pm.active_count() <= 3 and pm.active_count() >= 1, "Hard cap 3 cruisers enforced (%d)" % pm.active_count())
+	_check(pm._roadblock.size() == PoliceManager.ROADBLOCK_CARS, "5 stars put a roadblock of %d cruisers ahead (%d)" % [PoliceManager.ROADBLOCK_CARS, pm._roadblock.size()])
 	pm.clear_chase()
 	# Crime points: one traffic hit is 1 star, more crimes stack up, clear_chase wipes them
 	pm.add_crime(PoliceManager.CRIME_TRAFFIC)
