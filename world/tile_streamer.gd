@@ -44,6 +44,7 @@ func _ready() -> void:
 	TileNode.get_road_material()
 	TileNode.get_water_material()
 	TileNode.get_props_material()
+	TileNode.get_props_glow_material()
 	TileNode.get_building_material()
 	TileNode.get_building_lod_material()
 	if not OsmWorld.enabled:

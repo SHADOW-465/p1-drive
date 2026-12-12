@@ -26,7 +26,10 @@ func setup(d: Dictionary) -> void:
 	tz = d["tz"]
 	lod = d["lod"]
 	name = "Tile_%d_%d_%d" % [tx, tz, lod]
-	_steps = [_terrain_mesh]
+	# OSM maps draw the ground with Terrain3D (T3dBridge hides this mesh): building it cost 6-8 ms per tile for nothing.
+	_steps.clear()
+	if not OsmWorld.enabled:
+		_steps.append(_terrain_mesh)
 	if d.has("hm"):
 		_steps.append(_terrain_collider)
 	if d.has("water"):
@@ -301,10 +304,14 @@ func _props_chunk(k: int) -> void:
 
 
 func _props_glow() -> void:
-	var gd: Dictionary = (data["props"] as Dictionary)["glow"] as Dictionary
+	_add_mesh("PropsGlow", get_props_glow_material(), (data["props"] as Dictionary)["glow"] as Dictionary)
+
+
+## Loaded at streamer start: loading it inside the first glow tile's apply step was a 25 ms hitch mid-drive.
+static func get_props_glow_material() -> ShaderMaterial:
 	if props_glow_mat == null:
 		props_glow_mat = _material("res://shaders/props_glow.gdshader")
-	_add_mesh("PropsGlow", props_glow_mat, gd)
+	return props_glow_mat
 
 
 func _props_collider_chunk(k: int) -> void:

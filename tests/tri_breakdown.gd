@@ -65,7 +65,12 @@ func _walk(n: Node, groups: Dictionary, cam: Camera3D) -> void:
 		var path: String = str(main.get_path_to(n))
 		var parts: PackedStringArray = path.split("/")
 		var key: String = "/".join(parts.slice(0, mini(2, parts.size()))) + " :" + n.get_class()
-		key = key.rsplit("_", true, 1)[0] if key.contains("Tile_") else key
+		if parts.size() > 2 and parts[1].begins_with("Tile_"):
+			key = "Tile*/" + "/".join(parts.slice(2, mini(4, parts.size()))) + " :" + n.get_class() + " " + (n as GeometryInstance3D).get_class()
+			if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
+				key += " " + (n as MeshInstance3D).mesh.resource_path.get_file()
+			elif n is MultiMeshInstance3D and (n as MultiMeshInstance3D).multimesh.mesh != null:
+				key += " " + (n as MultiMeshInstance3D).multimesh.mesh.resource_path.get_file()
 		if not groups.has(key):
 			groups[key] = [0, 0]
 		groups[key][0] += tris
