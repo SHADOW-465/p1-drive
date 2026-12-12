@@ -13,6 +13,7 @@ const CARVE_DEPTH: float = 0.35  ## ground under a road sits this far below its 
 var terrain: Terrain3D
 var _img: Image
 var _target: Node3D
+var _placed: Vector3  ## Origin.offset the regions are laid out for
 
 
 func _init(target: Node3D) -> void:
@@ -33,7 +34,7 @@ func _ready() -> void:
 	terrain.collision_target = _target
 	_img = _cached_ground()
 	_import()
-	Origin.shifted.connect(func(_d: Vector3) -> void: _import())
+	Origin.shifted.connect(_on_shift)
 	get_tree().node_added.connect(_hide_tile_terrain)
 	for mi: Node in get_tree().root.find_children("Terrain", "MeshInstance3D", true, false):
 		_hide_tile_terrain(mi)
@@ -54,11 +55,45 @@ func _tex(nm: String, uv: float) -> Terrain3DTextureAsset:
 	return ta
 
 
+func _exit_tree() -> void:
+	if Origin.shifted.is_connected(_on_shift):
+		Origin.shifted.disconnect(_on_shift)
+
+
+## A shift by whole regions only relabels them (~ms); anything else re-imports the map (~1.2 s, a visible freeze).
+func _on_shift(_d: Vector3) -> void:
+	if not is_inside_tree():
+		return
+	var t0: int = Time.get_ticks_usec()
+	var rw: float = float(terrain.region_size) * SPACING
+	var moved: Vector3 = Origin.offset - _placed
+	var rx: float = moved.x / rw
+	var rz: float = moved.z / rw
+	if absf(rx - roundf(rx)) > 1e-4 or absf(rz - roundf(rz)) > 1e-4:
+		_import()
+		return
+	var dk := Vector2i(roundi(rx), roundi(rz))
+	var regions: Array = terrain.data.get_regions_active()
+	for r: Terrain3DRegion in regions:
+		terrain.data.remove_region(r, false)
+	for r: Terrain3DRegion in regions:
+		r.set_location(r.get_location() - dk)
+		r.set_deleted(false)
+		terrain.data.add_region(r, false)
+		r.set_edited(false)  # same maps, new slot: only the region map needs rebuilding, not every layer re-uploaded
+	terrain.data.update_maps(Terrain3DRegion.TYPE_MAX, false, false)
+	_placed = Origin.offset
+	print("T3D shift relabel %d regions in %d ms" % [regions.size(), (Time.get_ticks_usec() - t0) / 1000])
+
+
 func _import() -> void:
+	var t0: int = Time.get_ticks_usec()
+	_placed = Origin.offset
 	for loc: Vector2i in terrain.data.get_region_locations():
 		terrain.data.remove_regionl(loc, false)
 	var o: float = OsmWorld.origin
 	terrain.data.import_images([_img, null, null], Origin.to_local(Vector3(o, 0.0, o)), 0.0, 1.0)
+	print("T3D import %d ms" % ((Time.get_ticks_usec() - t0) / 1000))
 
 
 ## Upsampled + road-carved ground, cached in user:// under a hash of everything it is made of (terrain raster, the

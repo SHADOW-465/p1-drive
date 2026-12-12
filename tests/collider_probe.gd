@@ -45,6 +45,9 @@ func _physics_process(_dt: float) -> void:
 func _scan() -> void:
 	if Settings.has_arg("--t3d"):
 		_t3d_audit()
+		if Settings.has_arg("--shift"):
+			Origin.shift_by(Vector3(4096.0, 0.0, -8192.0))
+			_t3d_audit()
 		return
 	var nr: PackedStringArray = Settings.arg_value("--near", "").split(",", false)
 	if nr.size() == 2:
