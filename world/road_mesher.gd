@@ -1681,6 +1681,12 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 			rim_types.append(corner_type)
 			rim_is_road.append(0)
 
+	# Corner arcs lerp height between arm corners; inside the through road's lanes they must follow its surface too.
+	if thru.x >= 0:
+		for i: int in rim_pts.size():
+			var ty: float = _thru_surface_y(thru, node, rim_pts[i])
+			if not is_nan(ty):
+				rim_pts[i].y = ty
 	# Fan asphalt interior + continuous shoulder/kerb/sidewalk/verge skirt around non-road perimeter arcs!
 	var rn: int = rim_pts.size()
 	var fan_base: int = verts.size()
@@ -2097,7 +2103,9 @@ static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float,
 			# have the other on their left, so the pair cannot be split by side).
 			var side_i: float = RoadGraph.neighbor_side(e, ki)
 			var cap_s: float = RoadGraph.slab_cap(e, ki)
-			if side_i == 0.0 or cap_s >= 1.0e5:
+			# Only where the slab is actually capped by its twin: with a wide (terrain) median the cap is half the gap, and
+			# a wall there stood in the other carriageway's lanes when the two caps differ.
+			if side_i == 0.0 or cap_s > RoadGraph.e_width[e] * 0.5 + 1.0:
 				has_prev = false
 				continue
 			lat_i = side_i * (cap_s - 0.3)

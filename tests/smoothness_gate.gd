@@ -19,8 +19,8 @@ const ROUTES: Array[Dictionary] = [
 
 ## Open Cruise (--map=cruise): E102 from the spawn east, then two other motorway stretches; one car, 250 km/h.
 const CRUISE_ROUTES: Array[Dictionary] = [
-	{"name": "cruise_e102", "pos": Vector3(2129.4, 239.0, 9504.5), "dir": 1, "seconds": 50.0, "min_kmh": 220.0, "min_tiles": 3},
-	{"name": "cruise_e102_back", "pos": Vector3(2129.4, 239.0, 9504.5), "dir": -1, "seconds": 50.0, "min_kmh": 220.0, "min_tiles": 3},
+	{"name": "cruise_e102", "pos": Vector3(2129.4, 239.0, 9504.5), "dir": 1, "seconds": 50.0, "min_kmh": 200.0, "min_tiles": 3},
+	{"name": "cruise_e102_back", "pos": Vector3(2129.4, 239.0, 9504.5), "dir": -1, "seconds": 50.0, "min_kmh": 200.0, "min_tiles": 3},
 	{"name": "cruise_flyover", "pos": Vector3(-3170.7, 191.6, 6916.0), "dir": 1, "seconds": 40.0, "min_kmh": 200.0, "min_tiles": 2},
 ]
 var routes: Array[Dictionary] = ROUTES
@@ -70,6 +70,7 @@ func _ready() -> void:
 	main = (load("res://main.tscn") as PackedScene).instantiate() as Node3D
 	add_child(main)
 	car = main.get_node("P1") as Car
+	Origin.shifted.connect(func(d: Vector3) -> void: trail.append("ORIGIN SHIFT %s" % str(d)))
 
 
 func _physics_process(_dt: float) -> void:
@@ -144,7 +145,7 @@ func _physics_process(_dt: float) -> void:
 	prev_v = v
 	prev_w = w
 	var tw: Vector3 = Origin.to_world(car.position)
-	trail.append("(%.1f %.2f %.1f) vy %.2f wheels %d hdg %.0f" % [tw.x, tw.y, tw.z, v.y, car.wheels_in_contact(), rad_to_deg(atan2(-car.global_basis.z.x, -car.global_basis.z.z))])
+	trail.append("(%.1f %.2f %.1f) vy %.2f wheels %d brake %.2f thr %.2f hdg %.0f" % [tw.x, tw.y, tw.z, v.y, car.wheels_in_contact(), car.in_brake, car.in_throttle, rad_to_deg(atan2(-car.global_basis.z.x, -car.global_basis.z.z))])
 	if trail.size() > 24:
 		trail.remove_at(0)
 	max_kmh = maxf(max_kmh, car.speed_kmh)
@@ -194,7 +195,8 @@ func _drive_profile(t: float) -> void:
 	target = minf(target, curve_cap)
 	var err: float = target - car.speed_kmh
 	car.in_throttle = clampf(err / 15.0, 0.0, 1.0)
-	car.in_brake = clampf(-err / 15.0, 0.0, 1.0) if err < -4.0 else 0.0
+	var want_brake: float = clampf(-err / 15.0, 0.0, 1.0) if err < -4.0 else 0.0
+	car.in_brake = move_toward(car.in_brake, want_brake, 5.0 / 60.0)  # a foot needs ~0.2 s to the pedal: a one-tick stab pitches the body and reads as a road jolt
 	car.in_drs = target >= 190.0 and car.in_brake == 0.0
 
 

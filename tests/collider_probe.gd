@@ -43,15 +43,29 @@ func _physics_process(_dt: float) -> void:
 
 
 func _scan() -> void:
+	var nr: PackedStringArray = Settings.arg_value("--near", "").split(",", false)
+	if nr.size() == 2:
+		var c := Vector2(float(nr[0]), float(nr[1]))
+		for e: int in RoadGraph.e_pts.size():
+			var line: String = ""
+			for i: int in RoadGraph.e_pts[e].size():
+				var q: Vector3 = RoadGraph.e_pts[e][i]
+				if Vector2(q.x, q.z).distance_to(c) < 30.0:
+					line += " %d:(%.1f,%.2f,%.1f cap%.1f s%.0f)" % [i, q.x, q.y, q.z, minf(RoadGraph.slab_cap(e, i), 99.0), RoadGraph.neighbor_side(e, i)]
+			if line != "":
+				print("NEAR %d type %d kind %d w %.0f elev %d div %s:%s" % [e, RoadGraph.e_type[e], RoadGraph.e_kind[e], RoadGraph.e_width[e], RoadGraph.e_elev[e], str(RoadGraph.divided(e)), line])
 	for es: String in Settings.arg_value("--edges", "").split(",", false):
 		var e: int = int(es)
 		var line: String = "EDGE %d kind %d:" % [e, RoadGraph.node_kind[RoadGraph.e_a[e]]]
 		for i: int in RoadGraph.e_pts[e].size():
-			line += " %d:(%.1f,%.2f,%.1f b%.1f)" % [i, RoadGraph.e_pts[e][i].x, RoadGraph.e_pts[e][i].y, RoadGraph.e_pts[e][i].z, rad_to_deg(RoadGraph.bank(e, i))]
+			line += " %d:(%.1f,%.2f,%.1f b%.1f cap%.1f s%.0f)" % [i, RoadGraph.e_pts[e][i].x, RoadGraph.e_pts[e][i].y, RoadGraph.e_pts[e][i].z, rad_to_deg(RoadGraph.bank(e, i)), minf(RoadGraph.slab_cap(e, i), 99.0), RoadGraph.neighbor_side(e, i)]
 		print(line)
 	var space: PhysicsDirectSpaceState3D = car.get_world_3d().direct_space_state
 	var dir: Vector2 = (b - a).normalized()
 	var nrm := Vector2(-dir.y, dir.x)
+	if Settings.has_arg("--walls"):
+		_walls(space, dir, nrm)
+		return
 	var lats: PackedStringArray = Settings.arg_value("--lat", "0,-3,3,-8,8").split(",")
 	var len: float = a.distance_to(b)
 	var bad: int = 0
@@ -71,8 +85,56 @@ func _scan() -> void:
 				print("STEP lat %.0f at %.0f m (%.1f, %.1f): %.2f -> %.2f (%.2f) %s -> %s" % [lat, m, p.x, p.y, prev, y, y - prev, prev_c, cn])
 				bad += 1
 			if Settings.has_arg("--dump"):
-				print("H lat %.0f m %.0f (%.1f, %.1f) %.2f %s" % [lat, m, p.x, p.y, y, cn])
+				print("H lat %.0f m %.2f (%.1f, %.1f) %.2f %s" % [lat, m, p.x, p.y, y, cn])
 			prev = y
 			prev_c = cn
-			m += 1.0
+			m += float(Settings.arg_value("--res", "1.0"))
 	print("COLLIDER PROBE done, %d steps > %.2f m per metre" % [bad, STEP + 0.05])
+
+
+## Horizontal rays across the road 0.4 m over the surface (both ways): vertical sheets a vertical ray cannot see.
+func _walls(space: PhysicsDirectSpaceState3D, dir: Vector2, nrm: Vector2) -> void:
+	var half: float = float(Settings.arg_value("--half", "12"))
+	var len: float = a.distance_to(b)
+	var m: float = 0.0
+	var hits: int = 0
+	while m <= len:
+		var c: Vector2 = a + dir * m
+		var top: Vector3 = Origin.to_local(Vector3(c.x, 400.0, c.y))
+		var down: Dictionary = space.intersect_ray(PhysicsRayQueryParameters3D.create(top, top + Vector3(0.0, -600.0, 0.0), 0xFFFFFFFF))
+		if down.is_empty():
+			m += 1.0
+			continue
+		var y: float = (down["position"] as Vector3).y + 0.4
+		for sgn: float in [1.0, -1.0]:
+			var p0 := Vector3(c.x, 0.0, c.y)
+			var p1: Vector2 = c + nrm * sgn * half
+			var from: Vector3 = Origin.to_local(p0)
+			from.y = y
+			var to: Vector3 = Origin.to_local(Vector3(p1.x, 0.0, p1.y))
+			to.y = y
+			var hit: Dictionary = space.intersect_ray(PhysicsRayQueryParameters3D.create(from, to, 0xFFFFFFFF))
+			if not hit.is_empty():
+				var hp: Vector3 = Origin.to_world(hit["position"])
+				print("WALL at %.1f m side %+.0f lat %.2f (%.1f, %.2f, %.1f) %s/%s" % [m, sgn, Vector2(hp.x, hp.z).distance_to(c), hp.x, hp.y, hp.z, (hit["collider"] as Node).get_parent().name, (hit["collider"] as Node).name])
+				hits += 1
+				var fi: int = int(hit.get("face_index", -1))
+				var co := hit["collider"] as CollisionObject3D
+				var sh: Shape3D = co.shape_owner_get_shape(co.shape_find_owner(int(hit["shape"])), 0) if co != null else null
+				print("   shape %s idx %d face %d" % [sh.get_class() if sh != null else "?", int(hit["shape"]), fi])
+				if sh is ConcavePolygonShape3D:
+					var ff: PackedVector3Array = (sh as ConcavePolygonShape3D).get_faces()
+					var xi: Transform3D = co.global_transform.affine_inverse()
+					var lf: Vector3 = xi * from
+					var ld: Vector3 = (xi * to - lf)
+					for t3: int in ff.size() / 3:
+						var r: Variant = Geometry3D.segment_intersects_triangle(lf, lf + ld, ff[t3 * 3], ff[t3 * 3 + 1], ff[t3 * 3 + 2])
+						if r != null:
+							var xf2: Transform3D = co.global_transform
+							print("   tri %d/%d: %s %s %s" % [t3, ff.size() / 3, str(Origin.to_world(xf2 * ff[t3 * 3]).snapped(Vector3.ONE * 0.01)), str(Origin.to_world(xf2 * ff[t3 * 3 + 1]).snapped(Vector3.ONE * 0.01)), str(Origin.to_world(xf2 * ff[t3 * 3 + 2]).snapped(Vector3.ONE * 0.01))])
+				if sh is ConcavePolygonShape3D and fi >= 0:
+					var f: PackedVector3Array = (sh as ConcavePolygonShape3D).get_faces()
+					var xf: Transform3D = co.global_transform
+					print("   face %d: %s %s %s n %s" % [fi, str(Origin.to_world(xf * f[fi * 3]).snapped(Vector3.ONE * 0.01)), str(Origin.to_world(xf * f[fi * 3 + 1]).snapped(Vector3.ONE * 0.01)), str(Origin.to_world(xf * f[fi * 3 + 2]).snapped(Vector3.ONE * 0.01)), str((hit["normal"] as Vector3).snapped(Vector3.ONE * 0.01))])
+		m += float(Settings.arg_value("--res", "1.0"))
+	print("COLLIDER PROBE walls done, %d hits" % hits)
