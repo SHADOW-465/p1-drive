@@ -26,6 +26,9 @@ func _physics_process(_dt: float) -> void:
 	k += 1
 	if k < 30 or car.freeze and k < 60:
 		return
+	if Settings.arg_value("--wall_audit", "") != "":
+		_audit_tick()
+		return
 	if k == 60:
 		var np: Dictionary = RoadGraph.nearest_point(Vector3(a.x, 0.0, a.y), 800.0)
 		var p: Vector3 = RoadGraph.e_pts[int(np["edge"])][int(np["i"])]
@@ -46,8 +49,9 @@ func _scan() -> void:
 	if Settings.has_arg("--t3d"):
 		_t3d_audit()
 		if Settings.has_arg("--shift"):
-			Origin.shift_by(Vector3(4096.0, 0.0, -8192.0))
-			_t3d_audit()
+			for d: Vector3 in [Vector3(4096.0, 0.0, -8192.0), Vector3(-4096.0, 0.0, 0.0), Vector3(20480.0, 0.0, 12288.0)]:
+				Origin.shift_by(d)
+				_t3d_audit()
 		return
 	var nr: PackedStringArray = Settings.arg_value("--near", "").split(",", false)
 	if nr.size() == 2:
@@ -183,3 +187,78 @@ func _t3d_audit() -> void:
 	print("T3D AUDIT samples %d poke>5cm %d (%.2f%%) poke>30cm %d" % [n, poke, 100.0 * poke / maxf(n, 1), poke30])
 	for w_i: int in mini(15, worst.size()):
 		print("  %.2f m at %s edge %d" % [worst[w_i][0], str((worst[w_i][1] as Vector3).snapped(Vector3.ONE * 0.1)), worst[w_i][2]])
+
+
+var _aud: Array[Vector2i] = []  # (edge, sample) still to visit
+var _aud_wait: int = 0
+var _aud_hits: int = 0
+var _aud_done: int = 0
+
+
+## --wall_audit=N: N random ground road samples away from junctions, map-wide. Teleport, wait for the tiles, then cast
+## across the carriageway 0.4 m over the surface at 5 points: any hit inside the lanes is a wall in the road.
+func _audit_tick() -> void:
+	if _aud.is_empty() and _aud_done == 0 and _aud_wait == 0:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = int(Settings.arg_value("--seed", "7"))
+		var want: int = int(Settings.arg_value("--wall_audit", "40"))
+		var tries: int = 0
+		while _aud.size() < want and tries < want * 200:
+			tries += 1
+			var e: int = rng.randi_range(0, RoadGraph.e_pts.size() - 1)
+			if RoadGraph.e_elev[e] != 0 or RoadGraph.e_kind[e] == RoadGraph.KIND_TUNNEL or RoadGraph.e_pts[e].size() < 12:
+				continue
+			var i: int = rng.randi_range(5, RoadGraph.e_pts[e].size() - 6)
+			_aud.append(Vector2i(e, i))
+		_aud_wait = 1
+	var world := main.get_node(^"World") as TileStreamer
+	if _aud_wait == 1:
+		if _aud.is_empty():
+			print("WALL AUDIT done: %d samples, %d in-lane hits" % [_aud_done, _aud_hits])
+			get_tree().quit()
+			return
+		var p: Vector3 = RoadGraph.e_pts[_aud[0].x][_aud[0].y]
+		car.freeze = true
+		car.teleport(Transform3D(Basis.IDENTITY, Origin.to_local(p) + Vector3(0.0, 30.0, 0.0)))
+		_aud_wait = 2
+		k = 0
+		return
+	var c: Vector3 = Origin.to_world(car.global_position)
+	if not (world.centre == Vector2i(floori(c.x / TileGen.TILE), floori(c.z / TileGen.TILE)) and world.is_ready()) or k < 20:
+		if k % 300 == 0:
+			print("AUDIT wait k %d centre %s car %s ready %s" % [k, str(world.centre), str(c.snapped(Vector3.ONE)), str(world.is_ready())])
+		if k > 3600:
+			print("WALL AUDIT skip (tiles never ready) edge %d" % _aud[0].x)
+			_aud.pop_front()
+			_aud_wait = 1
+		return
+	var e: int = _aud[0].x
+	var i0: int = _aud[0].y
+	var space: PhysicsDirectSpaceState3D = car.get_world_3d().direct_space_state
+	var excl: Array[RID] = [car.get_rid()]
+	for di: int in [-4, -2, 0, 2, 4]:
+		var i: int = clampi(i0 + di, 1, RoadGraph.e_pts[e].size() - 2)
+		var q: Vector3 = RoadGraph.e_pts[e][i]
+		var rt: Vector3 = RoadGraph.right(e, i)
+		var hl: float = RoadGraph.side_hw(e, i, -1.0, RoadGraph.e_width[e] * 0.5) - 0.6
+		var hr: float = RoadGraph.side_hw(e, i, 1.0, RoadGraph.e_width[e] * 0.5) - 0.6
+		var top: Vector3 = Origin.to_local(q) + Vector3(0.0, 3.0, 0.0)
+		var dn: Dictionary = space.intersect_ray(PhysicsRayQueryParameters3D.create(top, top + Vector3(0.0, -8.0, 0.0), 1, excl))
+		if dn.is_empty():
+			continue
+		var y: float = (dn["position"] as Vector3).y + 0.4
+		var a0: Vector3 = Origin.to_local(q - rt * hl)
+		var a1: Vector3 = Origin.to_local(q + rt * hr)
+		a0.y = y + (a0.y - Origin.to_local(q).y)
+		a1.y = y + (a1.y - Origin.to_local(q).y)
+		for pair: Array in [[a0, a1], [a1, a0]]:
+			var rq := PhysicsRayQueryParameters3D.create(pair[0], pair[1], 1, excl)
+			rq.hit_back_faces = false
+			var h: Dictionary = space.intersect_ray(rq)
+			if not h.is_empty() and absf((h["normal"] as Vector3).y) < 0.7:
+				var hp: Vector3 = Origin.to_world(h["position"])
+				print("WALL IN LANE edge %d i %d type %d at %s lat %.1f (hw %.1f/%.1f) %s" % [e, i, RoadGraph.e_type[e], str(hp.snapped(Vector3.ONE * 0.1)), (hp - q).dot(rt), hl + 0.6, hr + 0.6, (h["collider"] as Node).name])
+				_aud_hits += 1
+	_aud_done += 1
+	_aud.pop_front()
+	_aud_wait = 1

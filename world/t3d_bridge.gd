@@ -14,6 +14,7 @@ var terrain: Terrain3D
 var _img: Image
 var _target: Node3D
 var _placed: Vector3  ## Origin.offset the regions are laid out for
+var _regions: Array[Terrain3DRegion] = []  ## the imported regions, relabelled in place on a shift
 
 
 func _init(target: Node3D) -> void:
@@ -73,14 +74,18 @@ func _on_shift(_d: Vector3) -> void:
 		_import()
 		return
 	var dk := Vector2i(roundi(rx), roundi(rz))
-	var regions: Array = terrain.data.get_regions_active()
-	for r: Terrain3DRegion in regions:
-		terrain.data.remove_region(r, false)
+	var regions: Array[Terrain3DRegion] = _regions  # our own list: get_regions_active() also returned stale entries
+	for loc: Vector2i in terrain.data.get_region_locations():
+		if terrain.data.has_region(loc):
+			terrain.data.remove_regionl(loc, false)
+	var locs: Array[Vector2i] = []
 	for r: Terrain3DRegion in regions:
 		r.set_location(r.get_location() - dk)
 		r.set_deleted(false)
 		terrain.data.add_region(r, false)
 		r.set_edited(false)  # same maps, new slot: only the region map needs rebuilding, not every layer re-uploaded
+		locs.append(r.get_location())
+	terrain.data.set_region_locations(locs)  # add_region(update = false) leaves this list stale: the next shift's removes failed
 	terrain.data.update_maps(Terrain3DRegion.TYPE_MAX, false, false)
 	_placed = Origin.offset
 	print("T3D shift relabel %d regions in %d ms" % [regions.size(), (Time.get_ticks_usec() - t0) / 1000])
@@ -93,6 +98,7 @@ func _import() -> void:
 		terrain.data.remove_regionl(loc, false)
 	var o: float = OsmWorld.origin
 	terrain.data.import_images([_img, null, null], Origin.to_local(Vector3(o, 0.0, o)), 0.0, 1.0)
+	_regions.assign(terrain.data.get_regions_active())
 	print("T3D import %d ms" % ((Time.get_ticks_usec() - t0) / 1000))
 
 
