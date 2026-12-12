@@ -1606,6 +1606,10 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 			var ae: int = arm["e"]
 			if ae == thru.x or ae == thru.y:
 				continue
+			# Only an arm whose cut centre has not left the through road (a short connector); then all three points, or
+			# the ring tears: an arm running alongside at a shallow angle has one corner inside and a 1 m twist.
+			if is_nan(_thru_surface_y(thru, node, arm["p"])):
+				continue
 			for key: String in ["p", "l", "r"]:
 				var q: Vector3 = arm[key]
 				var ty: float = _thru_surface_y(thru, node, q)
@@ -1681,12 +1685,6 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 			rim_types.append(corner_type)
 			rim_is_road.append(0)
 
-	# Corner arcs lerp height between arm corners; inside the through road's lanes they must follow its surface too.
-	if thru.x >= 0:
-		for i: int in rim_pts.size():
-			var ty: float = _thru_surface_y(thru, node, rim_pts[i])
-			if not is_nan(ty):
-				rim_pts[i].y = ty
 	# Fan asphalt interior + continuous shoulder/kerb/sidewalk/verge skirt around non-road perimeter arcs!
 	var rn: int = rim_pts.size()
 	var fan_base: int = verts.size()

@@ -42,6 +42,7 @@ var k: int = 0
 var booted: bool = false
 var ad: Autodrive
 var prev_v: Vector3
+var fails: int = 0
 var trail: PackedStringArray = []  # last ticks before a failure: where the car was and what its wheels did
 var prev_w: Vector3
 var air: int = 0
@@ -75,6 +76,21 @@ func _ready() -> void:
 			runs.append(Vector2i(r, c))
 	main = (load("res://main.tscn") as PackedScene).instantiate() as Node3D
 	add_child(main)
+	var n_rand: int = int(Settings.arg_value("--random", "0"))
+	if n_rand > 0:
+		# --random=N [--seed=S]: N 25 s drives from random ground roads of any type (city, ramps, junction-dense areas)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = int(Settings.arg_value("--seed", "3"))
+		routes = []
+		runs.clear()
+		while routes.size() < n_rand:
+			var e: int = rng.randi_range(0, RoadGraph.e_pts.size() - 1)
+			var pts: PackedVector3Array = RoadGraph.e_pts[e]
+			if RoadGraph.e_elev[e] != 0 or pts.size() < 40:
+				continue
+			routes.append({"name": "rand%d_e%d" % [routes.size(), e], "pos": pts[pts.size() / 2], "dir": 1 if rng.randf() < 0.5 else -1, "seconds": 25.0, "min_kmh": 0.0, "min_tiles": 1})
+		for r: int in routes.size():
+			runs.append(Vector2i(r, 0))
 	car = main.get_node("P1") as Car
 	Origin.shifted.connect(func(d: Vector3) -> void: trail.append("ORIGIN SHIFT %s" % str(d)))
 
@@ -88,7 +104,7 @@ func _physics_process(_dt: float) -> void:
 		var world := main.get_node(^"World") as TileStreamer
 		if not (world.centre == key and world.is_ready()):
 			if Time.get_ticks_msec() - park_ms > 60000:
-				_finish("route start tiles did not ready")
+				_fail("route start tiles did not ready")
 			return
 		parked = true
 		car.freeze = false
@@ -116,6 +132,7 @@ func _physics_process(_dt: float) -> void:
 		prev_v = Vector3.ZERO
 		prev_w = Vector3.ZERO
 		car.contact_monitor = true
+		main.set("fall_count", 0)  # a fall on the previous (random) route must not fail this one
 		car.max_contacts_reported = 4
 	k += 1
 	if k < 90:  # let the swap respawn settle
@@ -131,22 +148,22 @@ func _physics_process(_dt: float) -> void:
 		var dy: float = absf(v.y - prev_v.y) if since_air > LAND_GRACE else 0.0
 		max_dy = maxf(max_dy, dy)
 		if dy > DV_Y:
-			_finish("%s vertical jolt at t=%.1fs %.0f km/h: dv_y %.2f m/s, world %s" % [_id(), t, car.speed_kmh, dy, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
+			_fail("%s vertical jolt at t=%.1fs %.0f km/h: dv_y %.2f m/s, world %s" % [_id(), t, car.speed_kmh, dy, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
 			return
 		var dw: float = maxf(absf(w.y - prev_w.y), absf(w.z - prev_w.z)) if since_air > LAND_GRACE else 0.0
 		max_dv = maxf(max_dv, dv)
 		max_dw = maxf(max_dw, dw)
 		if (dv > DV_LAT or dw > DW):
-			_finish("%s sideways kick at t=%.1fs %.0f km/h: dv_lat %.2f m/s, dw %.2f rad/s, wheels %d, v_lat %.2f, yaw rate %.2f, roll rate %.2f, world %s" % [_id(), t, car.speed_kmh, dv, dw, car.wheels_in_contact(), v.x, w.y, w.z, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
+			_fail("%s sideways kick at t=%.1fs %.0f km/h: dv_lat %.2f m/s, dw %.2f rad/s, wheels %d, v_lat %.2f, yaw rate %.2f, roll rate %.2f, world %s" % [_id(), t, car.speed_kmh, dv, dw, car.wheels_in_contact(), v.x, w.y, w.z, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
 			return
 	if t > 1.5 and not car.get_colliding_bodies().is_empty():  # the root cause: the body box drove into the road colliders
 		var hit: Node3D = car.get_colliding_bodies()[0] as Node3D
-		_finish("%s body box touched %s/%s (%s) at t=%.1fs %.0f km/h, world %s" % [_id(), hit.get_parent().name, hit.name, _contact_info(hit), t, car.speed_kmh, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
+		_fail("%s body box touched %s/%s (%s) at t=%.1fs %.0f km/h, world %s" % [_id(), hit.get_parent().name, hit.name, _contact_info(hit), t, car.speed_kmh, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
 		return
 	air = air + 1 if car.wheels_in_contact() == 0 else 0
 	max_air = maxi(max_air, air)
 	if air > AIR_TICKS or car.global_basis.y.y < 0.5 or int(main.get("fall_count")) > 0:
-		_finish("%s airtime > 0.15 s at t=%.1fs %.0f km/h (air ticks %d, up %.2f, falls %d), world %s" % [_id(), t, car.speed_kmh, air, car.global_basis.y.y, int(main.get("fall_count")), str(Origin.to_world(car.position).snapped(Vector3.ONE))])
+		_fail("%s airtime > 0.15 s at t=%.1fs %.0f km/h (air ticks %d, up %.2f, falls %d), world %s" % [_id(), t, car.speed_kmh, air, car.global_basis.y.y, int(main.get("fall_count")), str(Origin.to_world(car.position).snapped(Vector3.ONE))])
 		return
 	prev_v = v
 	prev_w = w
@@ -255,12 +272,27 @@ func _contact_info(hit: Node3D) -> String:
 	return "?"
 
 
+## In --random audits a failure is logged and the next route starts; otherwise it ends the gate.
+func _fail(msg: String) -> void:
+	if int(Settings.arg_value("--random", "0")) <= 0:
+		_finish(msg)
+		return
+	fails += 1
+	print("AUDIT FAIL " + msg)
+	for l: String in trail.slice(maxi(trail.size() - 4, 0)):
+		print("  trail ", l)
+	trail.clear()
+	k = 0
+
+
 func _finish(fail: String) -> void:
 	set_physics_process(false)
 	if fail != "":
 		for l: String in trail:
 			print("  trail ", l)
-	print("SMOOTHNESS PASS (%s)" % ",".join(ids) if fail == "" else "SMOOTHNESS FAIL: " + fail)
+	if fails > 0:
+		print("AUDIT %d of %d random routes failed" % [fails, runs.size()])
+	print("SMOOTHNESS PASS (%s)" % ",".join(ids) if fail == "" and fails == 0 else "SMOOTHNESS FAIL: " + (fail if fail != "" else "%d random routes" % fails))
 	main.call("quit_game")
 	await get_tree().create_timer(0.3).timeout
 	get_tree().quit(0 if fail == "" else 1)

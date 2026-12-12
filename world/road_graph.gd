@@ -413,8 +413,10 @@ static func _plane_junctions() -> void:
 		var ids: PackedInt32Array = node_edges[n_i]
 		if ids.size() < 3:
 			continue
-		var c: Vector3 = nodes[n_i]
 		var thru: Vector2i = _through_arms(n_i)
+		if thru.x >= 0:
+			_vertical_curve(n_i, thru)
+		var c: Vector3 = nodes[n_i]
 		var sxx: float = 0.0
 		var sxz: float = 0.0
 		var szz: float = 0.0
@@ -471,6 +473,64 @@ static func _plane_junctions() -> void:
 			e_pts[e] = pts
 			if not bk.is_empty():
 				e_bank[e] = bk
+
+
+## The through road keeps its own profile at a junction, so a grade break there is a crest or dip in one sample (+2.4 %
+## into -6.2 % threw a car off the ground at 59 km/h). Replace +-r around the node with a cubic Hermite curve that keeps
+## the heights and the local grades where it starts and ends (C1 there), smooth through the node.
+const VC_R: float = 30.0
+const VC_MIN_BREAK: float = 0.02
+
+
+static func _vertical_curve(n_i: int, thru: Vector2i) -> void:
+	var y0: float = nodes[n_i].y
+	var r: float = VC_R
+	for t: int in [thru.x, thru.y]:
+		r = minf(r, (e_pts[t].size() - 2) * maxf(e_step[t], 1.0) * 0.45)
+	if r < 4.0 or e_elev[thru.x] != 0 or e_elev[thru.y] != 0:
+		return
+	var ys: Array[float] = []  # height where the curve meets each side
+	var gs: Array[float] = []  # local grade there, measured walking away from the node
+	var ks: Array[int] = []
+	for t: int in [thru.x, thru.y]:
+		var pts: PackedVector3Array = e_pts[t]
+		var k: int = clampi(roundi(r / maxf(e_step[t], 1.0)), 1, pts.size() - 2)
+		var at_a: bool = e_a[t] == n_i
+		var p0: Vector3 = pts[k if at_a else pts.size() - 1 - k]
+		var p1: Vector3 = pts[k + 1 if at_a else pts.size() - 2 - k]
+		ks.append(k)
+		ys.append(p0.y)
+		gs.append((p1.y - p0.y) / maxf(Vector2(p1.x - p0.x, p1.z - p0.z).length(), 0.01))
+	var ra: float = ks[0] * maxf(e_step[thru.x], 1.0)
+	var rb: float = ks[1] * maxf(e_step[thru.y], 1.0)
+	var g_in: float = (y0 - ys[0]) / ra  # chord grades: is there a break worth smoothing?
+	var g_out: float = (ys[1] - y0) / rb
+	if absf(g_out - g_in) < VC_MIN_BREAK:
+		return
+	var span: float = ra + rb
+	var m0: float = -gs[0] * span  # Hermite tangents in curve units (s from thru.x end to thru.y end)
+	var m1: float = gs[1] * span
+	for side: int in 2:
+		var t: int = thru.x if side == 0 else thru.y
+		var pts: PackedVector3Array = e_pts[t]
+		var step_d: float = maxf(e_step[t], 1.0)
+		var at_a: bool = e_a[t] == n_i
+		for k: int in ks[side] + 1:
+			var j: int = k if at_a else pts.size() - 1 - k
+			var u: float = ((ra - k * step_d) if side == 0 else (ra + k * step_d)) / span
+			var p: Vector3 = pts[j]
+			p.y = _hermite(ys[0], m0, ys[1], m1, u)
+			pts[j] = p
+		e_pts[t] = pts
+	var nv: Vector3 = nodes[n_i]
+	nv.y = _hermite(ys[0], m0, ys[1], m1, ra / span)
+	nodes[n_i] = nv
+
+
+static func _hermite(y0: float, m0: float, y1: float, m1: float, u: float) -> float:
+	var u2: float = u * u
+	var u3: float = u2 * u
+	return (2.0 * u3 - 3.0 * u2 + 1.0) * y0 + (u3 - 2.0 * u2 + u) * m0 + (-2.0 * u3 + 3.0 * u2) * y1 + (u3 - u2) * m1
 
 
 ## OSM gores: an arm leaving within ~35 deg of the through road overlaps its lanes for tens of metres. Lay it on the
