@@ -860,7 +860,7 @@ static func _lock_arm(e: int, t: int, node: int) -> void:
 		var re: Vector3 = tangent(e, ie).cross(Vector3.UP).normalized()
 		var ext_e: float = side_hw(e, ie, signf((q - p).dot(re)), e_width[e] * 0.5)
 		var ext_t: float = side_hw(t, it, signf(lat), e_width[t] * 0.5)
-		if k > 0 and absf(lat) > ext_e + ext_t + 0.5:
+		if k > 0 and absf(lat) > ext_e + ext_t + 2.3:  # + both shoulders: the old reach when neither side is capped
 			break
 		# Height alongside p, not at the nearest sample: up to half a step away on a 10 % grade that left a 0.27 m ridge.
 		var txz := Vector2(tt.x, tt.z)
