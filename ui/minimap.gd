@@ -22,6 +22,7 @@ var car: Car
 var police: PoliceManager = null
 var u: float = 1.0
 
+var _rim: _Rim
 var _view: SubViewport
 var _bake: _Bake
 var _quad: ColorRect
@@ -64,6 +65,9 @@ func _ready() -> void:
 	_quad.material = _mat
 	_quad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_quad)
+	_rim = _Rim.new()
+	_rim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_rim)
 	_over = _Overlay.new()
 	_over.map = self
 	_over.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -78,6 +82,9 @@ func set_ui_scale(s: float) -> void:
 	if _quad == null:
 		return
 	_quad.size = size
+	_rim.size = size
+	_rim.u = u
+	_rim.queue_redraw()
 	_over.size = size
 	_over.u = u
 	var px: int = clampi(roundi(512.0 * u / 64.0) * 64, 512, 1024)
@@ -226,6 +233,20 @@ class _Bake extends Control:
 			draw_arc(rp, rr, 0.0, TAU, 28, Minimap.FILL[RoadGraph.COUNTRY], rw, true)
 
 
+## The rim: inner shade, thin bright ring, outer glow. Static, so drawn once (four antialiased 96-segment arcs
+## rebuilt every frame cost ~6 ms of CPU, a third of a 60 fps frame).
+class _Rim extends Control:
+	var u: float = 1.0
+
+	func _draw() -> void:
+		var c: Vector2 = Vector2(Minimap.BOX, Minimap.BOX) * 0.5
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2(u, u))
+		draw_arc(c, Minimap.RAD - 3.0, 0.0, TAU, 96, Color(0, 0, 0, 0.22), 6.0, true)
+		draw_arc(c, Minimap.RAD + 2.2, 0.0, TAU, 96, Color(1, 1, 1, 0.07), 4.0, true)
+		draw_arc(c, Minimap.RAD + 0.6, 0.0, TAU, 96, Color(1, 1, 1, 0.20), 2.4, true)
+		draw_arc(c, Minimap.RAD - 0.2, 0.0, TAU, 96, Color(1, 1, 1, 0.78), 1.4, true)
+
+
 class _Overlay extends Control:
 	var map: Minimap
 	var u: float = 1.0
@@ -288,11 +309,6 @@ class _Overlay extends Control:
 		draw_colored_polygon(abs_pts, Color(1, 1, 1, 1))
 		draw_polyline(PackedVector2Array([abs_pts[0], abs_pts[1], abs_pts[2], abs_pts[3], abs_pts[0]]), Color(0.04, 0.06, 0.09, 0.7), 1.0, true)
 		_draw_police(c, s, t)
-		# rim: inner shade, thin bright ring, outer glow
-		draw_arc(c, Minimap.RAD - 3.0, 0.0, TAU, 96, Color(0, 0, 0, 0.22), 6.0, true)
-		draw_arc(c, Minimap.RAD + 2.2, 0.0, TAU, 96, Color(1, 1, 1, 0.07), 4.0, true)
-		draw_arc(c, Minimap.RAD + 0.6, 0.0, TAU, 96, Color(1, 1, 1, 0.20), 2.4, true)
-		draw_arc(c, Minimap.RAD - 0.2, 0.0, TAU, 96, Color(1, 1, 1, 0.78), 1.4, true)
 		# compass N on the rim
 		var n_pos: Vector2 = c + Vector2(0.0, -(Minimap.RAD - 0.5)).rotated(-heading)
 		draw_circle(n_pos + Vector2(0.0, 1.5), 10.0, Color(0, 0, 0, 0.35))

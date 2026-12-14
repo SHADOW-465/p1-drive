@@ -65,6 +65,24 @@ func _process(dt: float) -> void:
 		var cg: Camera3D = get_viewport().get_camera_3d()
 		print("SHOT %.0f km/h car_pitch %.2f deg cam_pitch %.2f deg fov %.1f" % [car.speed_kmh, rad_to_deg(asin(-car.global_basis.z.y)), rad_to_deg(asin(-cg.global_basis.z.y)), cg.fov])
 	if t < WARMUP:
+		if t > WARMUP - 1.0 and Settings.arg_value("--hide", "") != "":
+			# Dev: --hide=Scatter,Props hides nodes by name prefix, to see what a group costs in draws / ms.
+			for pre: String in Settings.arg_value("--hide", "").split(","):
+				for n: Node in main.find_children(pre + "*", "", true, false):
+					if n is Node3D:
+						(n as Node3D).visible = false
+		if t > WARMUP - 1.0 and Settings.arg_value("--off", "") != "":
+			# Dev: --off=Traffic,Police stops a system's processing (and hides it), to see what its scripts cost.
+			for pre: String in Settings.arg_value("--off", "").split(","):
+				for n: Node in main.find_children("*", "", true, false):
+					var sc: Script = n.get_script() as Script
+					if not (n.get_parent() == main and n.name.begins_with(pre)) and not (sc != null and sc.get_global_name() == pre):
+						continue
+					n.process_mode = Node.PROCESS_MODE_DISABLED
+					if n is Node3D:
+						(n as Node3D).visible = false
+					elif n is CanvasItem:
+						(n as CanvasItem).visible = false
 		return
 	ft.append(dt)
 	if dt > worst_dt:

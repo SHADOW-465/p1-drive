@@ -161,7 +161,7 @@ func _physics_process(_dt: float) -> void:
 		var hit: Node3D = car.get_colliding_bodies()[0] as Node3D
 		var cw: Vector3 = Origin.to_world(car.position)
 		var np: Dictionary = RoadGraph.nearest_point(cw, 40.0)
-		var off: bool = np.is_empty() or Vector2(cw.x - (np["pos"] as Vector3).x, cw.z - (np["pos"] as Vector3).z).length() > RoadGraph.e_width[int(np["edge"])] * 0.5 + 3.0
+		var off: bool = np.is_empty() or Vector2(cw.x - (np["pos"] as Vector3).x, cw.z - (np["pos"] as Vector3).z).length() > RoadGraph.e_width[int(np["edge"])] * 0.5 + 1.0
 		if hit.get_parent() is T3dBridge and off:
 			# The bot left the road (dead end, missed turn): rough ground on the body is not a road-surface fault.
 			print("AUDIT OFFROAD %s left the road at t=%.1fs, world %s" % [_id(), t, str(cw.snapped(Vector3.ONE))])

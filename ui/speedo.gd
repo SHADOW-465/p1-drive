@@ -14,6 +14,8 @@ const SPEED_HZ: float = 15.0
 const GEAR_C: Vector2 = Vector2(0.0, 76.0)
 const STATUS: PackedStringArray = ["ABS", "TCR", "DRS", "AIRBRAKE"]
 
+var _aero: ActiveAero
+var _aero_car: Node
 var car: Car
 var u: float = 1.0
 
@@ -119,7 +121,10 @@ func _process(dt: float) -> void:
 	if _gear_pop < 1.0:
 		_gear_pop = minf(_gear_pop + dt / 0.32, 1.0)
 		_dirty = true
-	var aero: ActiveAero = car.find_child("Aero", true, false) as ActiveAero
+	if _aero_car != car:  # a recursive find every frame cost CPU for nothing: look it up once per car
+		_aero_car = car
+		_aero = car.find_child("Aero", true, false) as ActiveAero
+	var aero: ActiveAero = _aero if is_instance_valid(_aero) else null
 	var an: String = aero.state_name() if aero != null else ""
 	var st: Array[bool] = [
 		car.brake_now > 0.8 and car.speed_kmh > 30.0,
