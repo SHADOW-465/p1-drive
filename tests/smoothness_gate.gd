@@ -93,6 +93,11 @@ func _ready() -> void:
 			if only < 0 or r == only:  # --route=N replays one random route
 				runs.append(Vector2i(r, 0))
 	car = main.get_node("P1") as Car
+	# Road surface gate: by route 15 of a random audit the bot's speeding had earned stars and a cruiser rammed it.
+	var pm: Node = main.get_node_or_null(^"PoliceManager")
+	if pm != null:
+		pm.process_mode = Node.PROCESS_MODE_DISABLED
+		(pm as Node3D).visible = false
 	Origin.shifted.connect(func(d: Vector3) -> void: trail.append("ORIGIN SHIFT %s" % str(d)))
 
 

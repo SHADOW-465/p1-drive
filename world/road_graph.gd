@@ -110,6 +110,7 @@ static func load_file(path: String) -> void:
 		_index_edge(id, dense)
 	_pin_node_heights()
 	_smooth_highway_kinks()
+	_bridge_approaches()
 	_smooth_profiles()
 	_fit_carriageways()
 	_plane_junctions()
@@ -222,6 +223,43 @@ static func _pin_node_heights() -> void:
 	_index.clear()
 	for e: int in e_pts.size():
 		_index_edge(e, e_pts[e])
+
+
+## A bridge deck keeps its height while the ground road at its end follows the survey: a valley-floor road met a
+## deck 4 m up at 31 % (a 2.3 m/s jolt at 58 km/h). Walking out from each bridge or tunnel end, the ground road stays
+## within 1.3x its type's grade of the deck end (an embankment or cutting) until its own profile is inside that.
+static func _bridge_approaches() -> void:
+	if not OsmWorld.enabled:
+		return
+	for n_i: int in nodes.size():
+		var ids: PackedInt32Array = node_edges[n_i]
+		var deck: bool = false
+		for e: int in ids:
+			if e_elev[e] != 0:
+				deck = true
+		if not deck:
+			continue
+		var y0: float = nodes[n_i].y
+		for e: int in ids:
+			if e_elev[e] != 0:
+				continue
+			var pts: PackedVector3Array = e_pts[e]
+			var n: int = pts.size()
+			var at_a: bool = e_a[e] == n_i
+			var g: float = MAX_GRADE[clampi(e_type[e], 0, MAX_GRADE.size() - 1)] * 1.3
+			var d: float = 0.0
+			var prev: Vector3 = pts[0 if at_a else n - 1]
+			for k: int in range(1, n - 1):  # the far end stays on its own node
+				var j: int = k if at_a else n - 1 - k
+				var p: Vector3 = pts[j]
+				d += Vector2(p.x - prev.x, p.z - prev.z).length()
+				prev = p
+				var y: float = clampf(p.y, y0 - g * d, y0 + g * d)
+				if is_equal_approx(y, p.y):
+					break
+				p.y = y
+				pts[j] = p
+			e_pts[e] = pts
 
 
 ## Survey heights and the node pinning above leave grade breaks of 10 %+ inside one 4 m sample (a V-sag of
@@ -697,7 +735,12 @@ static func _lock_gores() -> void:
 				var dd: float = de.dot(_arm_out(t, n_i))
 				var sin_t: float = sqrt(maxf(1.0 - dd * dd, 0.0))
 				if dd > 0.82 or (dd > 0.0 and (e_width[t] + e_width[e]) * 0.5 > GORE_OVERLAP * sin_t):
-					_lock_arm(e, t, n_i)
+					# The minor road follows the major one: a 16 m carriageway locked onto a 6 m lane picked as "through" was
+					# dragged off its bridge approach to the lane's valley floor (a 31 % ramp).
+					if e_width[e] > e_width[t] * 1.5:
+						_lock_arm(t, e, n_i)
+					else:
+						_lock_arm(e, t, n_i)
 					break
 	for n_i: int in nodes.size():
 		if node_edges[n_i].size() < 3:
@@ -717,6 +760,8 @@ static func _lock_gores() -> void:
 ## median U-turn crossover climbing to the other carriageway stood 0.3 m above the inner lane it still overlapped (a 3 m/s
 ## jolt at 215 km/h). Wherever the arm's slab overlaps t's, keep it from rising above t's surface.
 static func _cap_under(e: int, t: int, node: int) -> void:
+	if e_width[e] > e_width[t] * 1.5:
+		return  # a carriageway is not pressed under a lane beside it (a 32 % step on a bridge approach)
 	var pe: PackedVector3Array = e_pts[e]
 	var pt: PackedVector3Array = e_pts[t]
 	var ne: int = pe.size()
@@ -746,7 +791,7 @@ static func _cap_under(e: int, t: int, node: int) -> void:
 		var lat: float = absf(lat_s)
 		var along_out: float = (p - q).dot(tt) * (1.0 if t_out else -1.0)
 		if j == 0 and along_out < 0.0:
-			lat = Vector2(lat, along_out).length()  # behind the node, off t's end: true distance, not just lateral
+			continue  # behind the node, past t's end: t has no slab there to overlap (dragged a bridge approach 1.7 m down)
 		# Overlap reach: t's paved edge on that side plus e's half width as far as e runs alongside t.
 		var te: Vector3 = tangent(e, ie)
 		var par: float = absf(Vector2(te.x, te.z).normalized().dot(Vector2(tt.x, tt.z).normalized()))
@@ -809,6 +854,13 @@ static func _lock_arm(e: int, t: int, node: int) -> void:
 		var rt: Vector3 = tt.cross(Vector3.UP).normalized()
 		var lat: float = (p - q).dot(rt)
 		if absf(lat) > reach or j >= nt - 2:
+			break
+		# Lock only while the slabs overlap: a carriageway capped at its seam beside t no longer does, and locking on
+		# dragged it off its bridge approach down to t's valley profile (a 1.5 m step where the lock ended).
+		var re: Vector3 = tangent(e, ie).cross(Vector3.UP).normalized()
+		var ext_e: float = side_hw(e, ie, signf((q - p).dot(re)), e_width[e] * 0.5)
+		var ext_t: float = side_hw(t, it, signf(lat), e_width[t] * 0.5)
+		if k > 0 and absf(lat) > ext_e + ext_t + 0.5:
 			break
 		# Height alongside p, not at the nearest sample: up to half a step away on a 10 % grade that left a 0.27 m ridge.
 		var txz := Vector2(tt.x, tt.z)
@@ -1207,6 +1259,10 @@ static func _fit_carriageways() -> void:
 						# Distance to the twin's polyline, not its nearest sample: point spacing made the two sides disagree near
 						# the threshold, so one slab was capped and its twin kept full width over the first one's lane.
 						var dist: float = _seg_dist_xz(p, e_pts[item.x], item.y)
+						# Beside us, not ahead: the same road resuming 6 m on past a short bridge capped this end to 2.9 m and
+						# left a 3 m hole beside the bridge joint.
+						if absf((q - p).dot(rt)) < 0.7 * Vector2(q.x - p.x, q.z - p.z).length():
+							continue
 						if dist > 1.2 and ph + oph - dist > 0.5 and dist < best:
 							best = dist
 							best_lat = (q - p).dot(rt)

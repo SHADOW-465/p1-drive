@@ -70,6 +70,60 @@ func _scan() -> void:
 		for e: int in RoadGraph.node_edges[n_i]:
 			line += " e%d out%s cut%.1f" % [e, str(RoadGraph._arm_out(e, n_i)), RoadMesher.endpoint_cut(e, n_i)]
 		print(line)
+	if Settings.has_arg("--overlap_audit"):
+		# A road's paved slab (with its shoulder) reaching over a parallel road's lane at a different height: a wall in
+		# that lane. Lists the worst spots per edge pair.
+		const CELL: float = 24.0
+		var buckets: Dictionary = {}
+		for e: int in RoadGraph.e_pts.size():
+			if RoadGraph.e_elev[e] != 0:
+				continue
+			for i: int in RoadGraph.e_pts[e].size():
+				var q: Vector3 = RoadGraph.e_pts[e][i]
+				var key := Vector2i(floori(q.x / CELL), floori(q.z / CELL))
+				if not buckets.has(key):
+					buckets[key] = []
+				(buckets[key] as Array).append(Vector2i(e, i))
+		var worst: Dictionary = {}
+		for e: int in RoadGraph.e_pts.size():
+			if RoadGraph.e_elev[e] != 0:
+				continue
+			var pts: PackedVector3Array = RoadGraph.e_pts[e]
+			var ph: float = RoadGraph.e_width[e] * 0.5
+			for i: int in pts.size():
+				var p: Vector3 = pts[i]
+				var fwd: Vector3 = RoadGraph.tangent(e, i)
+				var rt: Vector3 = fwd.cross(Vector3.UP).normalized()
+				var key := Vector2i(floori(p.x / CELL), floori(p.z / CELL))
+				for dz: int in range(-1, 2):
+					for dx: int in range(-1, 2):
+						for it: Vector2i in buckets.get(key + Vector2i(dx, dz), []):
+							var o: int = it.x
+							if o == e or RoadGraph.e_a[o] == RoadGraph.e_a[e] or RoadGraph.e_a[o] == RoadGraph.e_b[e] or RoadGraph.e_b[o] == RoadGraph.e_a[e] or RoadGraph.e_b[o] == RoadGraph.e_b[e]:
+								continue
+							var q: Vector3 = RoadGraph.e_pts[o][it.y]
+							if absf(fwd.dot(RoadGraph.tangent(o, it.y))) < 0.9:
+								continue
+							var lat: float = (q - p).dot(rt)
+							var d: float = absf(lat)
+							var olat: float = (p - q).dot(RoadGraph.tangent(o, it.y).cross(Vector3.UP).normalized())
+							var oph: float = RoadGraph.side_hw(o, it.y, signf(olat), RoadGraph.e_width[o] * 0.5)  # its lanes on our side
+							var reach: float = RoadGraph.side_hw(e, i, signf(lat), ph + 1.15)  # the slab exactly as _emit_slab builds it
+							var lane_in: float = reach - (d - oph + 0.5)  # how far e's slab reaches into o's lanes
+							if d < 1.2 or lane_in <= 0.0:
+								continue
+							var ey: float = p.y + clampf(d - oph, 0.0, reach) * signf(lat) * tan(RoadGraph.bank(e, i))
+							var dy: float = ey - q.y
+							if dy < 0.25 or dy > 2.5:
+								continue
+							var pk: String = "%d>%d" % [e, o]
+							if not worst.has(pk) or float(worst[pk][0]) < dy:
+								worst[pk] = [dy, q, lane_in]
+		var keys: Array = worst.keys()
+		keys.sort_custom(func(x: String, y: String) -> bool: return float(worst[x][0]) > float(worst[y][0]))
+		print("OVERLAP pairs ", keys.size())
+		for pk: String in keys.slice(0, 30):
+			print("OVERLAP %s wall %.2f m, %.1f m into the lane, at %s" % [pk, worst[pk][0], worst[pk][2], str((worst[pk][1] as Vector3).snapped(Vector3.ONE))])
 	if Settings.has_arg("--crossovers"):
 		# Short single roads joining two divided carriageways through the median (U-turn gaps).
 		var cnt: int = 0
@@ -123,8 +177,8 @@ func _scan() -> void:
 		var m: float = 0.0
 		while m <= len:
 			var p: Vector2 = a + dir * m + nrm * lat
-			var from: Vector3 = Origin.to_local(Vector3(p.x, 400.0, p.y))
-			var q := PhysicsRayQueryParameters3D.create(from, from + Vector3(0.0, -600.0, 0.0), 1)
+			var from: Vector3 = Origin.to_local(Vector3(p.x, 1500.0, p.y))
+			var q := PhysicsRayQueryParameters3D.create(from, from + Vector3(0.0, -1700.0, 0.0), 1)
 			var hit: Dictionary = space.intersect_ray(q)
 			var y: float = Origin.to_world(hit["position"]).y if not hit.is_empty() else NAN
 			var cn: String = "%s/%s" % [(hit["collider"] as Node).get_parent().name, (hit["collider"] as Node).name] if not hit.is_empty() else "-"
