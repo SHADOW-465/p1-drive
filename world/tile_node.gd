@@ -489,7 +489,9 @@ func _terrain_collider() -> void:
 	cs.shape = shape
 	var cell: float = TileGen.TILE / (n - 1)
 	cs.scale = Vector3(cell, 1.0, cell)
-	cs.position = Vector3(TileGen.TILE * 0.5, 0.0, TileGen.TILE * 0.5)
+	# OSM maps drive on Terrain3D; this stays only as a catch-net under it. At ground level it stood above the Terrain3D
+	# ground in places: an invisible bump the car body hit.
+	cs.position = Vector3(TileGen.TILE * 0.5, -1.5 if OsmWorld.enabled else 0.0, TileGen.TILE * 0.5)
 	_add_collider(cs)
 
 

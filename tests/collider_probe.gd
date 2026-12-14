@@ -64,9 +64,46 @@ func _scan() -> void:
 					line += " %d:(%.1f,%.2f,%.1f cap%.1f s%.0f)" % [i, q.x, q.y, q.z, minf(RoadGraph.slab_cap(e, i), 99.0), RoadGraph.neighbor_side(e, i)]
 			if line != "":
 				print("NEAR %d type %d kind %d w %.0f elev %d div %s:%s" % [e, RoadGraph.e_type[e], RoadGraph.e_kind[e], RoadGraph.e_width[e], RoadGraph.e_elev[e], str(RoadGraph.divided(e)), line])
+	for ns: String in Settings.arg_value("--nodes", "").split(",", false):
+		var n_i: int = int(ns)
+		var line: String = "NODE %d %s kind %d thru %s mesher_thru %s:" % [n_i, str(RoadGraph.nodes[n_i]), RoadGraph.node_kind[n_i], str(RoadGraph._through_arms(n_i)), str(RoadMesher._through_pair(n_i))]
+		for e: int in RoadGraph.node_edges[n_i]:
+			line += " e%d out%s cut%.1f" % [e, str(RoadGraph._arm_out(e, n_i)), RoadMesher.endpoint_cut(e, n_i)]
+		print(line)
+	if Settings.has_arg("--crossovers"):
+		# Short single roads joining two divided carriageways through the median (U-turn gaps).
+		var cnt: int = 0
+		for e: int in RoadGraph.e_pts.size():
+			if RoadGraph.divided(e) or RoadGraph.e_elev[e] != 0 or RoadGraph.edge_length(e) > 150.0:
+				continue
+			var sides: Array[int] = []
+			for n_i: int in [RoadGraph.e_a[e], RoadGraph.e_b[e]]:
+				var dv: int = -1
+				for o: int in RoadGraph.node_edges[n_i]:
+					if o != e and RoadGraph.divided(o):
+						dv = o
+				sides.append(dv)
+			if sides[0] < 0 or sides[1] < 0:
+				continue
+			var pts: PackedVector3Array = RoadGraph.e_pts[e]
+			var mid: Vector3 = pts[pts.size() / 2]
+			var near: Dictionary = RoadGraph.nearest_point(mid, 30.0)
+			cnt += 1
+			print("XOVER e%d type %d len %.0f mid %s sides %s near %s" % [e, RoadGraph.e_type[e], RoadGraph.edge_length(e), str(mid.snapped(Vector3.ONE)), str(sides), str(near.get("edge", -1))])
+		print("XOVER count ", cnt)
+	for ps: String in Settings.arg_value("--pad", "").split(",", false):
+		# --pad=node: the junction pad's fan triangles (world x,y,z), to find a missing or folded wedge.
+		var pv := PackedVector3Array()
+		var pn := PackedVector3Array()
+		var pu := PackedVector2Array()
+		var pc := PackedColorArray()
+		var pi := PackedInt32Array()
+		RoadMesher._pad_fillet(int(ps), Vector3.ZERO, pv, pn, pu, pc, pi)
+		for ti: int in range(0, pi.size(), 3):
+			print("PADTRI %d: %s %s %s" % [ti / 3, str(pv[pi[ti]].snapped(Vector3.ONE * 0.01)), str(pv[pi[ti + 1]].snapped(Vector3.ONE * 0.01)), str(pv[pi[ti + 2]].snapped(Vector3.ONE * 0.01))])
 	for es: String in Settings.arg_value("--edges", "").split(",", false):
 		var e: int = int(es)
-		var line: String = "EDGE %d kind %d:" % [e, RoadGraph.node_kind[RoadGraph.e_a[e]]]
+		var line: String = "EDGE %d kind %d range %s nodes %d,%d:" % [e, RoadGraph.node_kind[RoadGraph.e_a[e]], str(RoadMesher.edge_range(e)), RoadGraph.e_a[e], RoadGraph.e_b[e]]
 		for i: int in RoadGraph.e_pts[e].size():
 			line += " %d:(%.1f,%.2f,%.1f b%.1f cap%.1f s%.0f)" % [i, RoadGraph.e_pts[e][i].x, RoadGraph.e_pts[e][i].y, RoadGraph.e_pts[e][i].z, rad_to_deg(RoadGraph.bank(e, i)), minf(RoadGraph.slab_cap(e, i), 99.0), RoadGraph.neighbor_side(e, i)]
 		print(line)
@@ -95,7 +132,7 @@ func _scan() -> void:
 				print("STEP lat %.0f at %.0f m (%.1f, %.1f): %.2f -> %.2f (%.2f) %s -> %s" % [lat, m, p.x, p.y, prev, y, y - prev, prev_c, cn])
 				bad += 1
 			if Settings.has_arg("--dump"):
-				print("H lat %.0f m %.2f (%.1f, %.1f) %.2f %s" % [lat, m, p.x, p.y, y, cn])
+				print("H lat %.0f m %.2f (%.1f, %.1f) %.2f %s%s" % [lat, m, p.x, p.y, y, cn, _face(hit) if Settings.has_arg("--tri") else ""])
 			prev = y
 			prev_c = cn
 			m += float(Settings.arg_value("--res", "1.0"))
@@ -264,3 +301,25 @@ func _audit_tick() -> void:
 	_aud_done += 1
 	_aud.pop_front()
 	_aud_wait = 1
+
+
+## --tri: the hit triangle's world corners (which mesh piece a bump belongs to).
+func _face(hit: Dictionary) -> String:
+	if hit.is_empty():
+		return ""
+	var body := hit["collider"] as CollisionObject3D
+	var owner_id: int = body.shape_find_owner(int(hit["shape"]))
+	var sn: String = " " + str((body.shape_owner_get_owner(owner_id) as Node).name)
+	if int(hit.get("face_index", -1)) < 0:
+		return sn
+	var shape := body.shape_owner_get_shape(owner_id, 0) as ConcavePolygonShape3D
+	if shape == null:
+		return ""
+	var f: PackedVector3Array = shape.get_faces()
+	var i: int = int(hit["face_index"]) * 3
+	var xf: Transform3D = body.global_transform * body.shape_owner_get_transform(owner_id)
+	var out: String = sn + " tri"
+	for c: int in 3:
+		var w: Vector3 = Origin.to_world(xf * f[i + c])
+		out += " (%.1f,%.2f,%.1f)" % [w.x, w.y, w.z]
+	return out

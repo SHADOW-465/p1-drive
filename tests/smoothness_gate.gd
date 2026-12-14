@@ -90,7 +90,8 @@ func _ready() -> void:
 				continue
 			routes.append({"name": "rand%d_e%d" % [routes.size(), e], "pos": pts[pts.size() / 2], "dir": 1 if rng.randf() < 0.5 else -1, "seconds": 25.0, "min_kmh": 0.0, "min_tiles": 1})
 		for r: int in routes.size():
-			runs.append(Vector2i(r, 0))
+			if only < 0 or r == only:  # --route=N replays one random route
+				runs.append(Vector2i(r, 0))
 	car = main.get_node("P1") as Car
 	Origin.shifted.connect(func(d: Vector3) -> void: trail.append("ORIGIN SHIFT %s" % str(d)))
 
@@ -158,6 +159,14 @@ func _physics_process(_dt: float) -> void:
 			return
 	if t > 1.5 and not car.get_colliding_bodies().is_empty():  # the root cause: the body box drove into the road colliders
 		var hit: Node3D = car.get_colliding_bodies()[0] as Node3D
+		var cw: Vector3 = Origin.to_world(car.position)
+		var np: Dictionary = RoadGraph.nearest_point(cw, 40.0)
+		var off: bool = np.is_empty() or Vector2(cw.x - (np["pos"] as Vector3).x, cw.z - (np["pos"] as Vector3).z).length() > RoadGraph.e_width[int(np["edge"])] * 0.5 + 3.0
+		if hit.get_parent() is T3dBridge and off:
+			# The bot left the road (dead end, missed turn): rough ground on the body is not a road-surface fault.
+			print("AUDIT OFFROAD %s left the road at t=%.1fs, world %s" % [_id(), t, str(cw.snapped(Vector3.ONE))])
+			_fail_soft()
+			return
 		_fail("%s body box touched %s/%s (%s) at t=%.1fs %.0f km/h, world %s" % [_id(), hit.get_parent().name, hit.name, _contact_info(hit), t, car.speed_kmh, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
 		return
 	air = air + 1 if car.wheels_in_contact() == 0 else 0
@@ -270,6 +279,15 @@ func _contact_info(hit: Node3D) -> String:
 			var at: Vector3 = car.global_transform.affine_inverse() * st.get_contact_collider_position(c)
 			return "%s at car %s" % [(owner_node as Node).name if owner_node is Node else "?", str(at.snapped(Vector3.ONE * 0.01))]
 	return "?"
+
+
+## Ends this route without counting a failure (random audits only; a fixed route still has to finish on the road).
+func _fail_soft() -> void:
+	if int(Settings.arg_value("--random", "0")) <= 0:
+		_finish("left the road")
+		return
+	trail.clear()
+	k = 0
 
 
 ## In --random audits a failure is logged and the next route starts; otherwise it ends the gate.

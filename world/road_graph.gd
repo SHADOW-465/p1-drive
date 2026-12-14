@@ -113,6 +113,7 @@ static func load_file(path: String) -> void:
 	_smooth_profiles()
 	_fit_carriageways()
 	_plane_junctions()
+	_plane_clusters()
 	_lock_gores()
 	_build_fine()
 
@@ -475,6 +476,143 @@ static func _plane_junctions() -> void:
 				e_bank[e] = bk
 
 
+## Junctions joined by a short minor street (a triangle island, a jog) overlap each other's asphalt. Planed one node at a
+## time on a hillside, a side street climbing off one corner stood 0.34 m over the road it still overlapped (a jolt at
+## 45 km/h). Fit one plane to the whole cluster: its nodes and short streets lie on it, the outer arms blend into it.
+const CLUSTER_LEN: float = 24.0
+
+
+static func _plane_clusters() -> void:
+	if not OsmWorld.enabled:
+		return
+	var root := PackedInt32Array()
+	root.resize(nodes.size())
+	for n_i: int in nodes.size():
+		root[n_i] = n_i
+	var inner := {}
+	for e: int in e_pts.size():
+		var a: int = e_a[e]
+		var b: int = e_b[e]
+		if a == b or node_edges[a].size() < 3 or node_edges[b].size() < 3 or e_elev[e] != 0:
+			continue
+		if e_type[e] == HIGHWAY or e_type[e] == RAMP or divided(e) or edge_length(e) > CLUSTER_LEN:
+			continue
+		inner[e] = true
+		var ra: int = _uf_root(root, a)
+		var rb: int = _uf_root(root, b)
+		if ra != rb:
+			root[ra] = rb
+	var groups := {}
+	for e: int in inner:
+		var r: int = _uf_root(root, e_a[e])
+		if not groups.has(r):
+			groups[r] = {}
+		(groups[r] as Dictionary)[e_a[e]] = true
+		(groups[r] as Dictionary)[e_b[e]] = true
+	for r: int in groups:
+		var ns: Array = (groups[r] as Dictionary).keys()
+		if ns.size() > 6:
+			continue  # a dense street grid, not a junction
+		var outer: Array[Vector2i] = []  # (edge, node) arms leaving the cluster
+		var ok: bool = true
+		for n_i: int in ns:
+			for e: int in node_edges[n_i]:
+				if inner.has(e) and (groups[r] as Dictionary).has(e_a[e]) and (groups[r] as Dictionary).has(e_b[e]):
+					continue
+				if e_type[e] == HIGHWAY or e_elev[e] != 0:
+					ok = false  # a motorway keeps its own profile
+				outer.append(Vector2i(e, n_i))
+		if not ok:
+			continue
+		var c := Vector3.ZERO
+		for n_i: int in ns:
+			c += nodes[n_i]
+		c /= ns.size()
+		var sxx: float = 0.0
+		var sxz: float = 0.0
+		var szz: float = 0.0
+		var sxy: float = 0.0
+		var szy: float = 0.0
+		var samples: Array[Vector4] = []  # x, y, z, weight
+		for n_i: int in ns:
+			var q: Vector3 = nodes[n_i]
+			samples.append(Vector4(q.x, q.y, q.z, 4.0))
+		for oa: Vector2i in outer:
+			var pts: PackedVector3Array = e_pts[oa.x]
+			var at_a: bool = e_a[oa.x] == oa.y
+			for k: int in range(1, mini(ceili(20.0 / maxf(e_step[oa.x], 1.0)) + 1, pts.size())):
+				var q: Vector3 = pts[k if at_a else pts.size() - 1 - k]
+				samples.append(Vector4(q.x, q.y, q.z, 1.0))
+		var my: float = 0.0
+		var mw: float = 0.0
+		for sm: Vector4 in samples:
+			my += sm.y * sm.w
+			mw += sm.w
+		my /= mw
+		for sm: Vector4 in samples:
+			var dx: float = sm.x - c.x
+			var dz: float = sm.z - c.z
+			var dy: float = sm.y - my
+			sxx += sm.w * dx * dx
+			sxz += sm.w * dx * dz
+			szz += sm.w * dz * dz
+			sxy += sm.w * dx * dy
+			szy += sm.w * dz * dy
+		var det: float = sxx * szz - sxz * sxz
+		if absf(det) < 1e-3:
+			continue
+		var g := Vector2((sxy * szz - szy * sxz) / det, (szy * sxx - sxy * sxz) / det)
+		if g.length() > 0.12:
+			g = g.normalized() * 0.12
+		c.y = my
+		for n_i: int in ns:
+			var q: Vector3 = nodes[n_i]
+			q.y = c.y + g.x * (q.x - c.x) + g.y * (q.z - c.z)
+			nodes[n_i] = q
+		for e: int in inner:
+			if not ((groups[r] as Dictionary).has(e_a[e]) and (groups[r] as Dictionary).has(e_b[e])):
+				continue
+			var pts: PackedVector3Array = e_pts[e]
+			var bk: PackedFloat32Array = e_bank[e]
+			for j: int in pts.size():
+				var p: Vector3 = pts[j]
+				p.y = c.y + g.x * (p.x - c.x) + g.y * (p.z - c.z)
+				pts[j] = p
+				if not bk.is_empty():
+					var rt: Vector3 = tangent(e, j).cross(Vector3.UP).normalized()
+					bk[j] = atan(g.x * rt.x + g.y * rt.z)
+			e_pts[e] = pts
+			if not bk.is_empty():
+				e_bank[e] = bk
+		for oa: Vector2i in outer:
+			var e: int = oa.x
+			var pts: PackedVector3Array = e_pts[e]
+			var at_a: bool = e_a[e] == oa.y
+			var step_d: float = maxf(e_step[e], 1.0)
+			var reach: float = minf(45.0, (pts.size() - 1) * step_d * 0.5)
+			var kmax: int = floori(reach / step_d)
+			var bk: PackedFloat32Array = e_bank[e]
+			for k: int in kmax + 1:
+				var j: int = k if at_a else pts.size() - 1 - k
+				var p: Vector3 = pts[j]
+				var w: float = 1.0 - smoothstep(reach / 3.0, reach, k * step_d)
+				p.y = lerpf(p.y, c.y + g.x * (p.x - c.x) + g.y * (p.z - c.z), w)
+				pts[j] = p
+				if not bk.is_empty():
+					var rt: Vector3 = tangent(e, j).cross(Vector3.UP).normalized()
+					bk[j] = lerpf(bk[j], atan(g.x * rt.x + g.y * rt.z), w)
+			e_pts[e] = pts
+			if not bk.is_empty():
+				e_bank[e] = bk
+
+
+static func _uf_root(root: PackedInt32Array, i: int) -> int:
+	while root[i] != i:
+		root[i] = root[root[i]]
+		i = root[i]
+	return i
+
+
 ## The through road keeps its own profile at a junction, so a grade break there is a crest or dip in one sample (+2.4 %
 ## into -6.2 % threw a car off the ground at 59 km/h). Replace +-r around the node with a cubic Hermite curve that keeps
 ## the heights and the local grades where it starts and ends (C1 there), smooth through the node.
@@ -536,6 +674,9 @@ static func _hermite(y0: float, m0: float, y1: float, m1: float, u: float) -> fl
 ## OSM gores: an arm leaving within ~35 deg of the through road overlaps its lanes for tens of metres. Lay it on the
 ## through road's surface (height and cross-fall at its lateral offset) until the two slabs part, then blend back to its
 ## own profile over 60 m, so the overlapping slabs are one surface and a car cannot ride up a climbing ramp.
+const GORE_OVERLAP: float = 14.0  ## lock a side arm whose slab overlaps the through road further out than this (m)
+
+
 static func _lock_gores() -> void:
 	if not OsmWorld.enabled:
 		return
@@ -551,9 +692,90 @@ static func _lock_gores() -> void:
 				continue
 			var de: Vector3 = _arm_out(e, n_i)
 			for t: int in [thru.x, thru.y]:
-				if de.dot(_arm_out(t, n_i)) > 0.82:
+				# Lock while the two slabs overlap past the junction pad: a fixed 35 deg missed two 12 m roads meeting at
+				# 38 deg, still overlapping 19 m out (0.5 m apart there: the body hit the carriageway's edge).
+				var dd: float = de.dot(_arm_out(t, n_i))
+				var sin_t: float = sqrt(maxf(1.0 - dd * dd, 0.0))
+				if dd > 0.82 or (dd > 0.0 and (e_width[t] + e_width[e]) * 0.5 > GORE_OVERLAP * sin_t):
 					_lock_arm(e, t, n_i)
 					break
+	for n_i: int in nodes.size():
+		if node_edges[n_i].size() < 3:
+			continue
+		var thru: Vector2i = _through_arms(n_i)
+		if thru.x < 0:
+			continue
+		for e: int in node_edges[n_i]:
+			# A divided carriageway's slab already stops at its twin's (e_cap): capping it under the twin dragged a climbing
+			# carriageway 1.5 m down into a 36 % wall.
+			if e != thru.x and e != thru.y and e_elev[e] == 0 and not divided(e):
+				_cap_under(e, thru.x, n_i)
+				_cap_under(e, thru.y, n_i)
+
+
+## A side arm's slab overlaps the through road's out to the through road's edge (further when they run alongside). A
+## median U-turn crossover climbing to the other carriageway stood 0.3 m above the inner lane it still overlapped (a 3 m/s
+## jolt at 215 km/h). Wherever the arm's slab overlaps t's, keep it from rising above t's surface.
+static func _cap_under(e: int, t: int, node: int) -> void:
+	var pe: PackedVector3Array = e_pts[e]
+	var pt: PackedVector3Array = e_pts[t]
+	var ne: int = pe.size()
+	var nt: int = pt.size()
+	var e_out: bool = e_a[e] == node
+	var t_out: bool = e_a[t] == node
+	var bt: PackedFloat32Array = e_bank[t]
+	var be: PackedFloat32Array = e_bank[e]
+	var j: int = 0
+	for k: int in ne:
+		var ie: int = k if e_out else ne - 1 - k
+		var p: Vector3 = pe[ie]
+		while j + 1 < nt:
+			var a0: Vector3 = pt[j if t_out else nt - 1 - j]
+			var a1: Vector3 = pt[j + 1 if t_out else nt - 2 - j]
+			if Vector2(a1.x - p.x, a1.z - p.z).length_squared() < Vector2(a0.x - p.x, a0.z - p.z).length_squared():
+				j += 1
+			else:
+				break
+		if j >= nt - 1:
+			break
+		var it: int = j if t_out else nt - 1 - j
+		var q: Vector3 = pt[it]
+		var tt: Vector3 = tangent(t, it)
+		var rt: Vector3 = tt.cross(Vector3.UP).normalized()
+		var lat_s: float = (p - q).dot(rt)
+		var lat: float = absf(lat_s)
+		var along_out: float = (p - q).dot(tt) * (1.0 if t_out else -1.0)
+		if j == 0 and along_out < 0.0:
+			lat = Vector2(lat, along_out).length()  # behind the node, off t's end: true distance, not just lateral
+		# Overlap reach: t's paved edge on that side plus e's half width as far as e runs alongside t.
+		var te: Vector3 = tangent(e, ie)
+		var par: float = absf(Vector2(te.x, te.z).normalized().dot(Vector2(tt.x, tt.z).normalized()))
+		var reach: float = side_hw(t, it, signf(lat_s), e_width[t] * 0.5) + 1.15 + e_width[e] * 0.5 * par + 0.5
+		if lat > reach + 10.0:
+			break
+		var txz := Vector2(tt.x, tt.z)
+		var lxz: float = maxf(txz.length(), 1e-3)
+		var along: float = Vector2(p.x - q.x, p.z - q.z).dot(txz / lxz)
+		# 3 cm under t's surface: coplanar slabs with different tessellation took turns on top (3 cm ripples every 4 m).
+		var ty: float = q.y + along * tt.y / lxz + lat_s * tan(bt[it] if not bt.is_empty() else 0.0) - 0.03
+		# Ends stay on their nodes: fade out over the last 2 samples.
+		var w: float = (1.0 - smoothstep(reach, reach + 4.0, lat)) * clampf((ne - 1 - k) / 2.0, 0.0, 1.0)
+		# Only a lip: an arm 2 m over the road beside it is climbing to its own level (a ramp up to a bridge).
+		w *= 1.0 - smoothstep(1.0, 2.0, p.y - ty)
+		if k > 0 and w > 0.0:
+			# Lower only where it runs alongside or sits in t's lanes: dragging a crossover's middle down to an unfitted
+			# carriageway's shoulder sank the other carriageway's junction pad 0.5 m into its outer lane.
+			var lanes: float = side_hw(t, it, signf(lat_s), e_width[t] * 0.5)
+			if p.y > ty and (par > 0.6 or lat <= lanes):
+				p.y = lerpf(p.y, ty, w)
+				pe[ie] = p
+			if not be.is_empty():
+				# And its tilt: a crossover lying flat across a 3.5 % carriageway stood 0.13 m proud at its edge.
+				var gv: Vector2 = txz / lxz * (tt.y / lxz) + Vector2(rt.x, rt.z) * tan(bt[it] if not bt.is_empty() else 0.0)
+				var rte: Vector3 = te.cross(Vector3.UP).normalized()
+				be[ie] = lerpf(be[ie], atan(gv.dot(Vector2(rte.x, rte.z))), w)
+	e_pts[e] = pe
+	e_bank[e] = be
 
 
 static func _lock_arm(e: int, t: int, node: int) -> void:
@@ -563,7 +785,6 @@ static func _lock_arm(e: int, t: int, node: int) -> void:
 	var nt: int = pt.size()
 	var e_out: bool = e_a[e] == node  # stored order runs away from the node
 	var t_out: bool = e_a[t] == node
-	var sgn: float = 1.0 if e_out == t_out else -1.0  # bank sign between the two stored orders
 	var reach: float = e_width[t] * 0.5 + e_width[e] * 0.5 + 2.3
 	var be: PackedFloat32Array = e_bank[e]
 	var bt: PackedFloat32Array = e_bank[t]
@@ -584,13 +805,22 @@ static func _lock_arm(e: int, t: int, node: int) -> void:
 				break
 		var it: int = j if t_out else nt - 1 - j
 		var q: Vector3 = pt[it]
-		var rt: Vector3 = tangent(t, it).cross(Vector3.UP).normalized()
+		var tt: Vector3 = tangent(t, it)
+		var rt: Vector3 = tt.cross(Vector3.UP).normalized()
 		var lat: float = (p - q).dot(rt)
 		if absf(lat) > reach or j >= nt - 2:
 			break
-		p.y = q.y + lat * tan(bt[it])
+		# Height alongside p, not at the nearest sample: up to half a step away on a 10 % grade that left a 0.27 m ridge.
+		var txz := Vector2(tt.x, tt.z)
+		var lxz: float = maxf(txz.length(), 1e-3)
+		var along: float = Vector2(p.x - q.x, p.z - q.z).dot(txz / lxz)
+		p.y = q.y + along * tt.y / lxz + lat * tan(bt[it])
 		pe[ie] = p
-		be[ie] = bt[it] * sgn
+		# Bank = the through surface's slope across this arm, grade included: copying the bank alone left a 0.28 m lip
+		# where a 25 deg side road overlapped a sloping carriageway.
+		var gv: Vector2 = txz / lxz * (tt.y / lxz) + Vector2(rt.x, rt.z) * tan(bt[it])
+		var rte: Vector3 = tangent(e, ie).cross(Vector3.UP).normalized()
+		be[ie] = atan(gv.dot(Vector2(rte.x, rte.z)))
 		last = k
 	if last < 0:
 		return

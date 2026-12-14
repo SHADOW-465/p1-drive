@@ -56,7 +56,13 @@ func _walk(n: Node, groups: Dictionary, cam: Camera3D) -> void:
 			tris = _tris(mi.mesh)
 			inst = 1
 	elif n is MultiMeshInstance3D:
-		var mm: MultiMesh = (n as MultiMeshInstance3D).multimesh
+		var mmi := n as MultiMeshInstance3D
+		var mm: MultiMesh = mmi.multimesh
+		var far_m: float = mmi.visibility_range_end
+		var near_m: float = mmi.visibility_range_begin
+		var d_m: float = (mmi.global_transform * mmi.get_aabb().get_center()).distance_to(cam.global_position)
+		if far_m > 0.0 and d_m > far_m + mmi.visibility_range_end_margin or d_m < near_m:
+			mm = null  # past its visibility range: not drawn
 		if mm != null:
 			var c: int = mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count
 			tris = _tris(mm.mesh) * c
@@ -70,7 +76,8 @@ func _walk(n: Node, groups: Dictionary, cam: Camera3D) -> void:
 			if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
 				key += " " + (n as MeshInstance3D).mesh.resource_path.get_file()
 			elif n is MultiMeshInstance3D and (n as MultiMeshInstance3D).multimesh.mesh != null:
-				key += " " + (n as MultiMeshInstance3D).multimesh.mesh.resource_path.get_file()
+				var mesh: Mesh = (n as MultiMeshInstance3D).multimesh.mesh
+				key = "Tile*/%s :MultiMesh %s (%d tris each)" % [parts[2], mesh.resource_path.get_file() if mesh.resource_path != "" else mesh.resource_name, _tris(mesh)]
 		if not groups.has(key):
 			groups[key] = [0, 0]
 		groups[key][0] += tris

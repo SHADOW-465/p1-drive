@@ -788,6 +788,9 @@ static func _pad_faces(i0: int, verts: PackedVector3Array, cols: PackedColorArra
 		var a: Vector3 = faces[k]
 		var b: Vector3 = faces[k + 1]
 		var c: Vector3 = faces[k + 2]
+		var fn: Vector3 = (b - a).cross(c - a)
+		if absf(fn.y) < 0.98 * fn.length():
+			continue  # a sloped off-road apron is no drive surface: seating a pad on it dug a 0.33 m pothole in the lanes
 		for gz: int in range(floori(minf(a.z, minf(b.z, c.z)) / 4.0), floori(maxf(a.z, maxf(b.z, c.z)) / 4.0) + 1):
 			for gx: int in range(floori(minf(a.x, minf(b.x, c.x)) / 4.0), floori(maxf(a.x, maxf(b.x, c.x)) / 4.0) + 1):
 				var key := Vector2i(gx, gz)
@@ -844,7 +847,8 @@ static func _slab_top(slab: PackedVector3Array, grid: Dictionary[Vector2i, Packe
 			var y: float = w0 * a.y + w1 * b.y + w2 * c.y
 			if absf(y - v.y) < 0.35:
 				top = maxf(top, y)
-	return (top - PAD_UNDER) if top > -1e8 else v.y
+	# Lifting a pad onto a higher slab (the other carriageway's shoulder, 0.3 m up) tilted the lane it belongs to.
+	return (top - PAD_UNDER) if top > -1e8 and top - PAD_UNDER < v.y + 0.1 else v.y
 
 
 ## Emits a flat SLAB_SHOULDER strip (matching road slabs) plus, on ground roads, a gentle sloped apron down to the
@@ -1676,6 +1680,12 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 			var omt: float = 1.0 - t
 			var q: Vector3 = p_r * (omt * omt) + corner_ctrl * (2.0 * omt * t) + p_next_l * (t * t)
 			q.y = lerpf(p_r.y, p_next_l.y, t)
+			if thru.x >= 0:
+				# Inside the through lanes a corner point sits on their surface: a straight height blend between the two arm
+				# ends bulged 0.17 m over a 3.5 % carriageway (a roll kick at 198 km/h).
+				var ty: float = _thru_surface_y(thru, node, q)
+				if not is_nan(ty):
+					q.y = ty
 			var tan_c: Vector3 = (corner_ctrl - p_r) * (2.0 * omt) + (p_next_l - corner_ctrl) * (2.0 * t)
 			tan_c.y = 0.0
 			var out_n: Vector3 = (-tan_c.cross(Vector3.UP)).normalized() if tan_c.length_squared() > 1e-4 else (q - centre).normalized()
