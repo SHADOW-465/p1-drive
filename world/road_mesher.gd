@@ -742,6 +742,8 @@ static func mesh(d: Dictionary, tx: int, tz: int, lod: int) -> void:
 					_roundabout_mesh(node, origin, verts, norms, uvs, cols, idx, pad_apron)
 				elif not _is_continuation_node(node):
 					_pad_fillet(node, origin, verts, norms, uvs, cols, idx, pad_apron)
+		for rim: PackedVector3Array in RoadGraph.islands:
+			_island(rim, tx, tz, origin, verts, norms, uvs, cols, idx, pad_apron)
 	# Drive slab is the collision floor. On the OSM world it is one layer at the visual
 	# surface (no second sheet, no copied kerb triangles, no tile-border extrapolation).
 	var splits := PackedInt32Array()
@@ -1392,6 +1394,41 @@ static func _merge_aprons(node: int, origin: Vector3, verts: PackedVector3Array,
 				var cur: int = base_a + k * 4
 				for s_i: int in 3:
 					idx.append_array([prev + s_i, cur + s_i, prev + s_i + 1, prev + s_i + 1, cur + s_i, cur + s_i + 1])
+
+
+## Grass island filling a small road loop's middle (RoadGraph.islands), 5 cm over the lane edge, drawn and collided in the
+## tile that holds its centre.
+static func _island(rim: PackedVector3Array, tx: int, tz: int, origin: Vector3, verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, cols: PackedColorArray, idx: PackedInt32Array, pad_apron: PackedVector3Array) -> void:
+	var c := Vector3.ZERO
+	for p: Vector3 in rim:
+		c += p
+	c /= rim.size()
+	if not _in_tile(c, tx, tz):
+		return
+	var lift := Vector3(0.0, 0.05, 0.0)
+	var col: Color = _vcol(RoadGraph.COUNTRY, 1.0, 0.4)
+	# Same turn sense as the roundabout island fan (angle rising from +X towards +Z).
+	var a0: Vector3 = rim[0] - c
+	var a1: Vector3 = rim[rim.size() / 4] - c
+	var ccw: bool = wrapf(atan2(a1.z, a1.x) - atan2(a0.z, a0.x), -PI, PI) > 0.0
+	var ci: int = verts.size()
+	verts.append(c - origin + lift)
+	norms.append(Vector3.UP)
+	uvs.append(Vector2.ZERO)
+	cols.append(col)
+	var n: int = rim.size()
+	for k: int in n:
+		var p: Vector3 = rim[k if ccw else n - 1 - k]
+		verts.append(p - origin + lift)
+		norms.append(Vector3.UP)
+		uvs.append(Vector2(p.x - c.x, p.z - c.z))
+		cols.append(col)
+	for k: int in n:
+		var a: int = ci + 1 + k
+		var b: int = ci + 1 + (k + 1) % n
+		idx.append_array([ci, a, b])
+		if OsmWorld.enabled:
+			pad_apron.append_array([verts[ci], verts[a], verts[b]])
 
 
 ## Circular paved roundabout with raised curbed grass central island and flared entry aprons.

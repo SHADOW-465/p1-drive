@@ -40,6 +40,7 @@ static var spawn_fwd: Vector3 = Vector3.FORWARD
 static var _index: Dictionary[Vector2i, Array] = {}  # tile -> [Vector3i(edge, first, last)]
 static var e_cap: Array[PackedFloat32Array] = []  # OSM: slab half-width so a parallel carriageway is not stacked
 static var e_side: Array[PackedFloat32Array] = []  # +1 neighbour lies to the right of travel
+static var islands: Array[PackedVector3Array] = []  # OSM: rim of each small closed road loop's middle, ring order
 static var _fine: Dictionary[Vector2i, PackedInt64Array] = {}  # OSM: 16 m cell -> samples (edge << 16 | i)
 const FINE: float = 16.0
 
@@ -70,6 +71,7 @@ static func load_file(path: String) -> void:
 	_index = {}
 	e_cap = []
 	e_side = []
+	islands = []
 	if not FileAccess.file_exists(path):
 		return
 	var d: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
@@ -117,6 +119,7 @@ static func load_file(path: String) -> void:
 	_plane_clusters()
 	_lock_gores()
 	_build_fine()
+	_find_islands()
 
 	var sp: Dictionary = d.get("spawn", {})
 	if sp.has("edge") and int(sp["edge"]) >= 0 and int(sp["edge"]) < e_pts.size():
@@ -1250,8 +1253,9 @@ static func _fit_carriageways() -> void:
 						if oph < ph * 0.55 or oph > ph * 1.8:
 							continue
 						var q: Vector3 = e_pts[item.x][item.y]
-						if absf(q.y - p.y) > 1.5:
-							continue  # a road clearly above or below cannot stack on this slab
+						if absf(q.y - p.y) > 4.0:
+							continue  # a deck with room for a car under it; a twin only 2.4 m lower kept full width under this slab
+
 						if _junction_neighbour(e, item.x, p):
 							continue
 						if absf(fwd.dot(tangent(item.x, item.y))) < 0.9:
@@ -1401,3 +1405,122 @@ static func self_check() -> String:
 			if node_edges[n].size() >= 3 and spawn_pos.distance_to(nodes[n]) < 200.0:
 				return "spawn too close to junction node %d" % n
 	return ""
+
+
+## Small closed loops of ground road (turning loops, roundabouts drawn as ways): the 16 m ground grid cannot follow their
+## middle, which sat as a 1.2 m pit the car dropped into when it cut the loop. Each gets a rim inset to the lane edge
+## that RoadMesher fills as a grass island.
+const ISLAND_PERIM: float = 110.0
+
+
+static func _find_islands() -> void:
+	if not OsmWorld.enabled:
+		return
+	var t0: int = Time.get_ticks_msec()
+	var seen: Dictionary[String, bool] = {}
+	for e0: int in e_pts.size():
+		if e_elev[e0] != 0 or e_kind[e0] == KIND_TUNNEL or edge_length(e0) > ISLAND_PERIM:
+			continue
+		# Shortest way back from e0's far end to its start without e0 (<= 4 more edges): breadth first by edge count.
+		var paths: Array = [[e0]]
+		var found: Array = []
+		for _depth: int in 5:
+			var next: Array = []
+			for path: Array in paths:
+				var at: int = _path_end(path)
+				if at == e_a[e0] and (path.size() > 1 or e_a[e0] == e_b[e0]):
+					found = path
+					break
+				var used: float = 0.0
+				for pe: int in path:
+					used += edge_length(pe)
+				for o: int in node_edges[at]:
+					if path.has(o) or e_elev[o] != 0 or e_kind[o] == KIND_TUNNEL or used + edge_length(o) > ISLAND_PERIM:
+						continue
+					var np: Array = path.duplicate()
+					np.append(o)
+					next.append(np)
+			if not found.is_empty() or next.is_empty():
+				break
+			paths = next
+		if found.is_empty():
+			continue
+		var ids: Array = found.duplicate()
+		ids.sort()
+		var key: String = str(ids)
+		if seen.has(key):
+			continue
+		seen[key] = true
+		var rim: PackedVector3Array = _island_rim(found)
+		if not rim.is_empty():
+			islands.append(rim)
+	print("ISLANDS %d small road loops filled in %d ms" % [islands.size(), Time.get_ticks_msec() - t0])
+
+
+## Node a path of edges (starting with e_a of its first edge) has reached.
+static func _path_end(path: Array) -> int:
+	var at: int = e_a[path[0]]
+	for pe: int in path:
+		at = e_b[pe] if e_a[pe] == at else e_a[pe]
+	return at
+
+
+## The loop's samples in ring order, each moved in to its lane edge (banked height), or empty if the loop is not a
+## clean ring: a road crossing its middle, a twisted shape, or too little room inside.
+static func _island_rim(loop: Array) -> PackedVector3Array:
+	var ring := PackedVector3Array()
+	var ring_e := PackedInt32Array()
+	var ring_i := PackedInt32Array()
+	var at: int = e_a[loop[0]]
+	for le: int in loop:
+		var fwd: bool = e_a[le] == at
+		var n: int = e_pts[le].size()
+		for k: int in range(0, n - 1):
+			var i: int = k if fwd else n - 1 - k
+			ring.append(e_pts[le][i])
+			ring_e.append(le)
+			ring_i.append(i)
+		at = e_b[le] if fwd else e_a[le]
+	if ring.size() < 6:
+		return PackedVector3Array()
+	var c := Vector3.ZERO
+	var y_lo: float = INF
+	var y_hi: float = -INF
+	for p: Vector3 in ring:
+		c += p
+		y_lo = minf(y_lo, p.y)
+		y_hi = maxf(y_hi, p.y)
+	c /= ring.size()
+	if y_hi - y_lo > 3.0:
+		return PackedVector3Array()
+	# A clean ring turns one way all round its centre.
+	var swept: float = 0.0
+	for k: int in ring.size():
+		var a: Vector3 = ring[k] - c
+		var b: Vector3 = ring[(k + 1) % ring.size()] - c
+		var da: float = wrapf(atan2(b.z, b.x) - atan2(a.z, a.x), -PI, PI)
+		if k > 0 and signf(da) != signf(swept) and absf(da) > 0.05:
+			return PackedVector3Array()
+		swept += da
+	if absf(absf(swept) - TAU) > 0.3:
+		return PackedVector3Array()
+	var rim := PackedVector3Array()
+	var r_min: float = INF
+	for k: int in ring.size():
+		var p: Vector3 = ring[k]
+		var e: int = ring_e[k]
+		var hw: float = e_width[e] * 0.5
+		var d := Vector3(c.x - p.x, 0.0, c.z - p.z)
+		var dist: float = d.length()
+		r_min = minf(r_min, dist - hw)
+		d /= maxf(dist, 0.01)
+		var lat: float = d.dot(right(e, ring_i[k])) * hw
+		rim.append(Vector3(p.x + d.x * hw, p.y + lat * tan(bank(e, ring_i[k])), p.z + d.z * hw))
+	if r_min < 1.5:
+		return PackedVector3Array()
+	# Nothing else may run through the middle (a street inside a block).
+	for n_i: int in nodes.size():
+		var q: Vector3 = nodes[n_i]
+		if Vector2(q.x - c.x, q.z - c.z).length() < r_min:
+			return PackedVector3Array()
+	return rim
