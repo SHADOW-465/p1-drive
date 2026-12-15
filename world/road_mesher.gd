@@ -2102,6 +2102,7 @@ static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float,
 	var prev_rt := Vector3.ZERO
 	var prev_u: float = 0.0
 	var has_prev: bool = false
+	var prev_side: float = 0.0
 	for si: int in steps.size():
 		var ki: int = steps[si]
 		var fwd: Vector3 = RoadGraph.tangent(e, ki)
@@ -2117,6 +2118,9 @@ static func _rail_strip(e: int, s: int, end_i: int, origin: Vector3, lat: float,
 			if side_i == 0.0 or cap_s > RoadGraph.e_width[e] * 0.5 + 1.0:
 				has_prev = false
 				continue
+			if side_i != prev_side:
+				has_prev = false  # twins on both sides (three carriageways): a new wall, not one swung across the lanes
+			prev_side = side_i
 			lat_i = side_i * (cap_s - 0.3)
 		elif pave_hw >= 0.0:
 			var cap_i: float = RoadGraph.slab_cap(e, ki)

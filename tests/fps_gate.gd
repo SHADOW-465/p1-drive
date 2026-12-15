@@ -48,6 +48,16 @@ func _process(dt: float) -> void:
 	if car.freeze:
 		return
 	t += dt
+	var place: PackedStringArray = Settings.arg_value("--place", "").split(",", false)
+	if place.size() == 3 and t - dt < 1.0 and t >= 1.0:
+		# Dev: --place=x,z,yaw_deg drops the car off-road (a player screenshot spot); yaw 0 faces north (-Z).
+		var top: Vector3 = Origin.to_local(Vector3(float(place[0]), 1500.0, float(place[1])))
+		var hit: Dictionary = car.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(top, top + Vector3(0.0, -1700.0, 0.0), 1))
+		if not hit.is_empty():
+			car.teleport(Transform3D(Basis(Vector3.UP, deg_to_rad(-float(place[2]))), hit["position"] + Vector3(0.0, 0.6, 0.0)))
+			main.rig.snap()
+	if Settings.has_arg("--shift") and int(t) != int(t - dt) and (int(t) == 2 or int(t) == 3):
+		Origin.shift_by(Vector3(4096.0 if int(t) == 2 else -4096.0, 0.0, 0.0))  # Dev: out and back, as a long drive does
 	if Settings.has_arg("--cockpit") and not _cockpit_on and t > 2.0:
 		_cockpit_on = true
 		main.rig.set_mode(CameraRig.Mode.COCKPIT)

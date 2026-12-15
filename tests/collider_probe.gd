@@ -60,7 +60,7 @@ func _scan() -> void:
 			var line: String = ""
 			for i: int in RoadGraph.e_pts[e].size():
 				var q: Vector3 = RoadGraph.e_pts[e][i]
-				if Vector2(q.x, q.z).distance_to(c) < 30.0:
+				if Vector2(q.x, q.z).distance_to(c) < float(Settings.arg_value("--near_r", "30")):
 					line += " %d:(%.1f,%.2f,%.1f cap%.1f s%.0f)" % [i, q.x, q.y, q.z, minf(RoadGraph.slab_cap(e, i), 99.0), RoadGraph.neighbor_side(e, i)]
 			if line != "":
 				print("NEAR %d type %d kind %d w %.0f elev %d div %s:%s" % [e, RoadGraph.e_type[e], RoadGraph.e_kind[e], RoadGraph.e_width[e], RoadGraph.e_elev[e], str(RoadGraph.divided(e)), line])
