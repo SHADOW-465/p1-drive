@@ -56,8 +56,15 @@ func _process(dt: float) -> void:
 		if not hit.is_empty():
 			car.teleport(Transform3D(Basis(Vector3.UP, deg_to_rad(-float(place[2]))), hit["position"] + Vector3(0.0, 0.6, 0.0)))
 			main.rig.snap()
-	if Settings.has_arg("--shift") and int(t) != int(t - dt) and (int(t) == 2 or int(t) == 3):
-		Origin.shift_by(Vector3(4096.0 if int(t) == 2 else -4096.0, 0.0, 0.0))  # Dev: out and back, as a long drive does
+	if Settings.arg_value("--hour", "") != "" and t - dt < 0.5 and t >= 0.5:
+		main.sky.set_time(float(Settings.arg_value("--hour", "17")))  # Dev: --hour=18.2 matches a player screenshot's clock
+	if Settings.arg_value("--pause", "") != "" and t - dt < 3.0 and t >= 3.0:
+		main.pause_menu.open_menu()  # Dev: --pause=<tab> screenshots the pause menu on that tab
+		main.pause_menu._tabs.current_tab = int(Settings.arg_value("--pause", "0"))
+	if (Settings.has_arg("--shift") or Settings.arg_value("--shift", "") != "") and int(t) != int(t - dt) and (int(t) == 2 or int(t) == 3):
+		# Dev: --shift re-centres out and back; --shift=away moves on (+X, then +Z) the way a long drive ends up elsewhere.
+		var away: bool = Settings.arg_value("--shift", "") == "away"
+		Origin.shift_by(Vector3(4096.0, 0.0, 0.0) if int(t) == 2 else (Vector3(0.0, 0.0, 4096.0) if away else Vector3(-4096.0, 0.0, 0.0)))
 	if Settings.has_arg("--cockpit") and not _cockpit_on and t > 2.0:
 		_cockpit_on = true
 		main.rig.set_mode(CameraRig.Mode.COCKPIT)

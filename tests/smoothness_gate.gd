@@ -159,15 +159,18 @@ func _physics_process(_dt: float) -> void:
 		var dw: float = maxf(absf(w.y - prev_w.y), absf(w.z - prev_w.z)) if since_air > LAND_GRACE else 0.0
 		max_dv = maxf(max_dv, dv)
 		max_dw = maxf(max_dw, dw)
+		if (dv > DV_LAT or dw > DW) and _off_road():
+			# Past a dead end or a missed turn the bot drives over kerbs and ground: not a road-surface fault.
+			print("AUDIT OFFROAD %s kick off the road at t=%.1fs, world %s" % [_id(), t, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
+			_fail_soft()
+			return
 		if (dv > DV_LAT or dw > DW):
 			_fail("%s sideways kick at t=%.1fs %.0f km/h: dv_lat %.2f m/s, dw %.2f rad/s, wheels %d, v_lat %.2f, yaw rate %.2f, roll rate %.2f, world %s" % [_id(), t, car.speed_kmh, dv, dw, car.wheels_in_contact(), v.x, w.y, w.z, str(Origin.to_world(car.position).snapped(Vector3.ONE))])
 			return
 	if t > 1.5 and not car.get_colliding_bodies().is_empty():  # the root cause: the body box drove into the road colliders
 		var hit: Node3D = car.get_colliding_bodies()[0] as Node3D
 		var cw: Vector3 = Origin.to_world(car.position)
-		var np: Dictionary = RoadGraph.nearest_point(cw, 40.0)
-		var off: bool = np.is_empty() or Vector2(cw.x - (np["pos"] as Vector3).x, cw.z - (np["pos"] as Vector3).z).length() > RoadGraph.e_width[int(np["edge"])] * 0.5 + 1.0
-		if hit.get_parent() is T3dBridge and off:
+		if hit.get_parent() is T3dBridge and _off_road():
 			# The bot left the road (dead end, missed turn): rough ground on the body is not a road-surface fault.
 			print("AUDIT OFFROAD %s left the road at t=%.1fs, world %s" % [_id(), t, str(cw.snapped(Vector3.ONE))])
 			_fail_soft()
@@ -273,6 +276,13 @@ func _crest_radius_ahead() -> float:
 
 
 ## Which collider of the hit body, and where on the car (car-local), so a failure names its cause.
+## The car is more than a metre outside the nearest road's paved width.
+func _off_road() -> bool:
+	var cw: Vector3 = Origin.to_world(car.position)
+	var np: Dictionary = RoadGraph.nearest_point(cw, 40.0)
+	return np.is_empty() or Vector2(cw.x - (np["pos"] as Vector3).x, cw.z - (np["pos"] as Vector3).z).length() > RoadGraph.e_width[int(np["edge"])] * 0.5 + 1.0
+
+
 func _contact_info(hit: Node3D) -> String:
 	var st: PhysicsDirectBodyState3D = PhysicsServer3D.body_get_direct_state(car.get_rid())
 	if st == null or not hit is CollisionObject3D:

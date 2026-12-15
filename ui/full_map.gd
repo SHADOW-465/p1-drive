@@ -249,7 +249,7 @@ func _build_ui() -> void:
 	hdr_bg.add_child(hdr)
 
 	var title := Label.new()
-	title.text = "WORLD MAP  //  P1 DRIVE"
+	title.text = "WORLD MAP  //  " + PauseMenu.GAME_NAME
 	title.add_theme_font_size_override("font_size", 20)
 	title.add_theme_color_override("font_color", Color(1.0, 0.502, 0.0))
 	hdr.add_child(title)
