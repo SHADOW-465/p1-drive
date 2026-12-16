@@ -115,11 +115,13 @@ static func load_file(path: String) -> void:
 	_bridge_approaches()
 	_smooth_profiles()
 	_level_twins(false)
-	_level_twins(true)  # after the twins settle: a lesser road follows where the greater one ended up
 	_fit_carriageways()
 	_plane_junctions()
 	_plane_clusters()
 	_lock_gores()
+	# Last height pass: a lesser road follows the greater one's final surface where they overlap, gores included (run
+	# before the junction passes, a ramp left 5-10 cm proud of the motorway through a gore jolted a stock car at 195).
+	_level_twins(true)
 	_build_fine()
 	_find_islands()
 
@@ -1219,11 +1221,12 @@ static func _seg_dist_xz(p: Vector3, pts: PackedVector3Array, i: int) -> float:
 ## lower: the car drove into the motorway slab and ended up under it) takes that road's height instead.
 const TWIN_LAT: float = 30.0
 const TWIN_GAP: float = 40.0  # unpaired stretch this short inside a run keeps the offset
-const TWIN_SMOOTH: float = 10.0
-const TWIN_FADE: float = 30.0
+const TWIN_SMOOTH: float = 25.0
+const TWIN_FADE: float = 60.0
 const TWIN_DY: float = 3.0  # wider gaps are carriageways terraced into a hillside on purpose; leave them
 const OVER_DY: float = 4.0  # a lesser ground road overlapping a greater one this close in height takes its height
 const OVER_WALK: float = 2.5  # RoadMesher.SIDEWALK; naming RoadMesher here ran its static init mid-load (half-built profiles)
+const OVER_FADE: float = 4.0  # an overlap reaches into the gore by its junction; a 30 m fade there undid it
 const OVER_SINK: float = 0.04  # ... this much under it, so the two surfaces never z-fight where both are drawn
 const TWIN_EVERY: int = 4  # check every 4th sample (~8-16 m); the offset is smoothed over 80 m anyway
 
@@ -1347,7 +1350,13 @@ static func _level_twins(over_pass: bool) -> void:
 				if absf(f2.dot(Vector2(to3.x, to3.z).normalized())) < 0.94 or (not over and _junction_neighbour(e, o, p)):
 					continue
 				best[i] = lat
-				d[i] = q.y - p.y - OVER_SINK if over else (q.y - p.y) * 0.5
+				if over:
+					# The greater road's surface where this sample lies: its centreline plus cross-fall to this side.
+					var rt_o := Vector2(-to3.z, to3.x).normalized()
+					var lat_o: float = clampf(-off.dot(rt_o), -e_width[o] * 0.5, e_width[o] * 0.5)
+					d[i] = q.y + lat_o * tan(bank(o, j)) - p.y - OVER_SINK
+				else:
+					d[i] = (q.y - p.y) * 0.5
 				ov[i] = 1 if over else 0
 				if over:
 					n_over += 1
@@ -1384,7 +1393,7 @@ static func _level_twins(over_pass: bool) -> void:
 				var db: float = (nxt - i) * e_step[e] if nxt >= 0 else 1e9
 				var src: int = pv if da <= db else nxt
 				out[i] = d[src] * smoothstep(TWIN_FADE, 0.0, minf(da, db))
-		delta[e] = _box_pinned(out, maxi(roundi(TWIN_SMOOTH / maxf(e_step[e], 0.5)), 1))
+		delta[e] = _box_pinned(out, maxi(roundi((OVER_FADE if over_pass else TWIN_SMOOTH) / maxf(e_step[e], 0.5)), 1))
 	# Each node moves by the mean offset of its leveled edges' ends, and every edge at it (leveled or not: a ramp at a
 	# motorway merge) fades from that node offset, so a junction neither dips nor steps. Pinning junctions at 0 left a
 	# 10 cm V-sag at a merge that kicked the car at 190 km/h. Nodes touching a bridge or tunnel stay put.
@@ -1396,8 +1405,8 @@ static func _level_twins(over_pass: bool) -> void:
 		var cnt: int = 0
 		var fixed: bool = false
 		for e: int in es:
-			if e_elev[e] != 0 or e_kind[e] == KIND_TUNNEL:
-				fixed = true
+			if e_elev[e] != 0 or e_kind[e] == KIND_TUNNEL or (over_pass and delta[e].is_empty() and _twin_rank(e) > 0):
+				fixed = true  # (the overlap pass never moves a greater road, nor the junction it meets a lesser one at)
 				break
 			if not delta[e].is_empty():
 				sum += delta[e][0] if e_a[e] == nd else delta[e][delta[e].size() - 1]
@@ -1420,7 +1429,7 @@ static func _level_twins(over_pass: bool) -> void:
 			# Node offsets run straight end to end; the edge's own offset fades in TWIN_FADE from each end (short edges:
 			# the far end's fade must not move the near end off its node).
 			var base: float = lerpf(node_d[na], node_d[nb], sa / maxf(sa + sb, 1e-3))
-			v = base + (v - base) * clampf(minf(sa, sb) / TWIN_FADE, 0.0, 1.0)
+			v = base + (v - base) * clampf(minf(sa, sb) / (OVER_FADE if over_pass else TWIN_FADE), 0.0, 1.0)
 			var q: Vector3 = pts[i]
 			q.y += v
 			pts[i] = q

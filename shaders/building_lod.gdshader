@@ -3,6 +3,7 @@ shader_type spatial;
 
 global uniform float night_factor;
 global uniform float wetness;
+global uniform float verge_sand;  // 1 on the desert map: same plaster palette and flat roofs as building.gdshader
 
 uniform sampler2D atlas_diff : source_color, filter_linear_mipmap, repeat_disable;
 
@@ -46,6 +47,12 @@ void fragment() {
 	vec3 b_tint = mix(vec3(0.95, 0.97, 1.02), vec3(1.04, 1.00, 0.95), b_warm) * mix(0.86, 1.12, b_var);
 
 	vec3 wall = COLOR.rgb * 1.42 * b_tint * floor_tone * mix(0.86, 1.10, grain);
+	bool desert = verge_sand > 0.5 && style != 0;
+	if (desert) {
+		float pick = hash21(vec2(seed * 0.57, 3.1));
+		vec3 plaster = pick < 0.34 ? vec3(0.80, 0.78, 0.73) : (pick < 0.62 ? vec3(0.79, 0.71, 0.57) : (pick < 0.86 ? vec3(0.71, 0.61, 0.46) : vec3(0.68, 0.68, 0.66)));
+		wall = plaster * 0.98 * b_tint * floor_tone * mix(0.92, 1.06, grain);
+	}
 	float groove = smoothstep(1.52, 1.18, top_dist) * smoothstep(0.94, 1.14, top_dist) * (1.0 - v_roof) * (1.0 - plinth);
 	float frieze = smoothstep(1.22, 0.96, top_dist) * (1.0 - v_roof) * (1.0 - plinth);
 	float coping = smoothstep(0.38, 0.18, top_dist) * (1.0 - v_roof) * (1.0 - plinth);
@@ -54,7 +61,9 @@ void fragment() {
 	wall = mix(wall, wall * 1.18 + vec3(0.035), coping * 0.65);
 	wall = mix(wall, vec3(0.36, 0.34, 0.32), plinth);
 
-	if (style == 2 && v_roof > 0.5) {
+	if (desert && v_roof > 0.5) {
+		wall = vec3(0.50, 0.48, 0.45);
+	} else if (style == 2 && v_roof > 0.5) {
 		wall = vec3(0.45, 0.23, 0.14);
 	} else if (v_roof > 0.5) {
 		wall = vec3(0.28, 0.30, 0.33);

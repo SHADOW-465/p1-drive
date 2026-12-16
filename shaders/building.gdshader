@@ -5,6 +5,7 @@ shader_type spatial;
 
 global uniform float night_factor;
 global uniform float wetness;
+global uniform float verge_sand;  // 1 on the desert (Gulf) map: whitewashed plaster walls and flat concrete roofs
 
 uniform sampler2D atlas_diff : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D atlas_nra : filter_linear_mipmap, repeat_disable;
@@ -58,6 +59,10 @@ void fragment() {
 	// style 0: sleek glass curtain-wall tower (Dubai/Tokyo); 1: architectural concrete/limestone;
 	// style 2: warm Riviera plaster/stucco (Monaco); 3: modern urban commercial/brick (Tokyo/Shibuya)
 	int tile = (style == 0) ? 0 : ((style == 1) ? 1 : ((style == 2) ? 0 : 2));
+	bool desert = verge_sand > 0.5 && style != 0;
+	if (desert) {
+		tile = 1;  // limestone / render texture under the plaster colour, never brick
+	}
 	vec2 tex_uv = (m_uv / 4.4) * ((style == 0) ? 0.75 : 1.0);
 	vec3 wall_diff = atlas(atlas_diff, tile, tex_uv).rgb;
 	if (style == 0) {
@@ -67,6 +72,13 @@ void fragment() {
 		wall_diff = mix(wall_diff, vec3(0.86, 0.79, 0.68), 0.48);
 	}
 	wall_diff *= COLOR.rgb * 1.42;
+	if (desert) {
+		// Gulf towns: off-white, cream, sand and pale grey render; the texture keeps its light and dark, not its hue.
+		float pick = hash21(vec2(seed * 0.57, 3.1));
+		vec3 plaster = pick < 0.34 ? vec3(0.80, 0.78, 0.73) : (pick < 0.62 ? vec3(0.79, 0.71, 0.57) : (pick < 0.86 ? vec3(0.71, 0.61, 0.46) : vec3(0.68, 0.68, 0.66)));
+		float lum = dot(wall_diff, vec3(0.30, 0.59, 0.11));
+		wall_diff = plaster * (0.80 + 0.40 * clamp(lum * 1.6, 0.0, 1.0));
+	}
 
 	// Subtle per-building & architectural facade variation
 	float b_var = hash21(vec2(seed * 0.23, 5.9));
@@ -191,7 +203,10 @@ void fragment() {
 	vec3 roof_col = vec3(0.30);
 	if (is_roof > 0.5) {
 		vec3 rtex = atlas(atlas_diff, 1, m_uv / 5.5).rgb;
-		if (style == 2) {
+		if (desert) {
+			float rpatch_d = 0.90 + 0.16 * hash21(floor(m_uv / 6.0));
+			roof_col = rtex * vec3(0.62, 0.60, 0.56) * rpatch_d;  // flat concrete / membrane roof
+		} else if (style == 2) {
 			float tile_rib = 0.90 + 0.10 * sin(m_uv.x * 12.0);
 			roof_col = mix(vec3(0.54, 0.27, 0.17), vec3(0.66, 0.35, 0.21), fract(seed * 0.13)) * rtex * 1.15 * tile_rib;
 		} else {

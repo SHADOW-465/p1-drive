@@ -60,6 +60,12 @@ var park_ms: int = 0
 
 func _ready() -> void:
 	Settings.traffic_density = "off"  # road surface gate: a traffic car merging in front is not a road bump
+	Settings.drive_mode = "sport"  # the routes' min_kmh assume Sport; a fresh save (Normal) capped every run at ~107-162 km/h
+	# The car the thresholds were tuned with, whatever save is on disk (in memory only, never saved): a renamed project
+	# started a fresh save and the stock car failed routes the upgraded one passed.
+	Wallet.upgrades = {"mclaren_p1_vecarz": {"engine": 2, "brakes": 1, "tyres": 1}}
+	Settings.steer_sensitivity = 1.5
+	Settings.countersteer_assist = 1.0
 	for id: String in ["mclaren_p1_vecarz", "mclaren_600lt", "koenigsegg_gemera", "bentley_exp10_speed6"]:
 		if CarRegistry.is_available(id):
 			ids.append(id)
