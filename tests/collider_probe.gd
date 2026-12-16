@@ -53,6 +53,22 @@ func _scan() -> void:
 				Origin.shift_by(d)
 				_t3d_audit()
 		return
+	if Settings.has_arg("--towns"):
+		# Dev: the 2 km cells with the most city-street samples, with one city sample in each to spawn on.
+		var cells: Dictionary[Vector2i, int] = {}
+		var at: Dictionary[Vector2i, Vector3] = {}
+		for e: int in RoadGraph.e_pts.size():
+			if RoadGraph.e_type[e] != RoadGraph.CITY:
+				continue
+			for q: Vector3 in RoadGraph.e_pts[e]:
+				var c := Vector2i(floori(q.x / 2000.0), floori(q.z / 2000.0))
+				cells[c] = cells.get(c, 0) + 1
+				at[c] = q
+		var ks: Array = cells.keys()
+		ks.sort_custom(func(ca: Vector2i, cb: Vector2i) -> bool: return cells[ca] > cells[cb])
+		for c: Vector2i in ks.slice(0, 10):
+			print("TOWN %d samples spawn %.0f,%.0f" % [cells[c], at[c].x, at[c].z])
+		return
 	var nr: PackedStringArray = Settings.arg_value("--near", "").split(",", false)
 	if nr.size() == 2:
 		var c := Vector2(float(nr[0]), float(nr[1]))

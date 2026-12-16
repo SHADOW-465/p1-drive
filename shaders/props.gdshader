@@ -82,12 +82,14 @@ void fragment() {
 		// Galvanized / anodized streetlight pole, I-beam post, and cobra-head housing
 		vec3 raw = texture(tex_metal_diff, UV * 0.6).rgb;
 		float lum = dot(raw, vec3(0.299, 0.587, 0.114));
-		vec3 diff = mix(vec3(lum), raw, 0.25) * COLOR.rgb * 1.95;
+		// The tint sets the grey and the (dark painted-plate) texture only varies it: lum * tint left poles near black.
+		vec3 diff = COLOR.rgb * 1.75 * (0.82 + 0.36 * lum);
 		vec3 arm = texture(tex_metal_arm, UV * 0.6).rgb;
 		vec3 nor = texture(tex_metal_nor, UV * 0.6).rgb;
 		ALBEDO = diff * mix(0.76, 1.0, arm.r);
-		METALLIC = clamp(0.72 + arm.b * 0.20, 0.62, 0.92);
-		ROUGHNESS = mix(clamp(arm.g * 0.65, 0.22, 0.52), 0.14, wetness * 0.55);
+		// Weathered galvanised steel is a dull light grey: at 0.8 metallic with little to reflect, poles and sign backs drew black.
+		METALLIC = clamp(0.35 + arm.b * 0.20, 0.30, 0.55);
+		ROUGHNESS = mix(clamp(0.38 + arm.g * 0.30, 0.38, 0.70), 0.18, wetness * 0.55);
 		SPECULAR = 0.78;
 		if (nor_fade > 0.01) {
 			NORMAL_MAP = nor;
@@ -101,8 +103,8 @@ void fragment() {
 		vec3 arm = texture(tex_rail_arm, UV * 0.85).rgb;
 		vec3 nor = texture(tex_rail_nor, UV * 0.85).rgb;
 		ALBEDO = diff * mix(0.75, 1.0, arm.r);
-		METALLIC = clamp(0.76 + arm.b * 0.18, 0.65, 0.94);
-		ROUGHNESS = mix(clamp(arm.g * 0.62, 0.18, 0.48), 0.12, wetness * 0.60);
+		METALLIC = clamp(0.45 + arm.b * 0.20, 0.40, 0.65);
+		ROUGHNESS = mix(clamp(0.30 + arm.g * 0.30, 0.30, 0.62), 0.14, wetness * 0.60);
 		SPECULAR = 0.82;
 		if (nor_fade > 0.01) {
 			NORMAL_MAP = nor;

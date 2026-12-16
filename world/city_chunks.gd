@@ -299,8 +299,77 @@ static func _bounds(pieces: Array) -> Rect2:
 	return Rect2(lo, hi - lo)
 
 
+## OSM maps the streets of most towns here but few of their buildings: city streets ran through empty sand. Each side of
+## a city street gets a low-rise block (1-3 floors, the odd 5) every FILL_EVERY where OSM has no building near, kept off
+## every road corridor. They take the same clip / seat / merge / collider path as the OSM footprints: [hgt, style, xz...].
+const FILL_EVERY: float = 24.0
+
+
+static func _filler(tx: int, tz: int, osm: Array) -> Array:
+	var out: Array = []
+	var ox: float = tx * TileGen.TILE
+	var oz: float = tz * TileGen.TILE
+	var taken: Array[Vector3] = []  # (x, z, radius) of OSM buildings and placed fillers
+	for b: Array in osm:
+		var f: Array = b[2]
+		var c := Vector2.ZERO
+		for k: int in range(0, f.size(), 2):
+			c += Vector2(float(f[k]), float(f[k + 1]))
+		c /= f.size() / 2
+		var rad: float = 0.0
+		for k: int in range(0, f.size(), 2):
+			rad = maxf(rad, c.distance_to(Vector2(float(f[k]), float(f[k + 1]))))
+		taken.append(Vector3(c.x, c.y, rad))
+	for r: Vector3i in RoadGraph.runs_in_tile(tx, tz):
+		var e: int = r.x
+		if RoadGraph.e_type[e] != RoadGraph.CITY or RoadGraph.e_elev[e] != 0 or RoadGraph.e_kind[e] != RoadGraph.KIND_ROAD:
+			continue
+		var pts: PackedVector3Array = RoadGraph.e_pts[e]
+		var stride: int = maxi(1, roundi(FILL_EVERY / maxf(RoadGraph.e_step[e], 0.5)))
+		var back: float = RoadGraph.e_width[e] * 0.5 + RoadMesher.SIDEWALK + ROAD_GAP + 1.5
+		for i: int in range(r.y, r.z + 1):
+			if i % stride != stride / 2:
+				continue  # phase on the edge's own index: a street split across tiles keeps its spacing
+			var p: Vector3 = pts[i]
+			var t: Vector3 = RoadGraph.tangent(e, i)
+			var u := Vector2(t.x, t.z).normalized()
+			var v := Vector2(-u.y, u.x)
+			for side: float in [-1.0, 1.0]:
+				var hs: float = fposmod(sin(e * 12.9898 + i * 78.233 + side * 37.719) * 43758.5453, 1.0)
+				if hs < 0.18:
+					continue  # an empty lot now and then
+				var hw: float = lerpf(5.5, 9.5, fposmod(hs * 13.17, 1.0))  # half frontage
+				var hd: float = lerpf(5.5, 8.5, fposmod(hs * 7.31, 1.0))  # half depth
+				var c: Vector2 = Vector2(p.x, p.z) + v * side * (back + hd)
+				if c.x < ox or c.x >= ox + TileGen.TILE or c.y < oz or c.y >= oz + TileGen.TILE:
+					continue  # the tile holding its centre builds it
+				var clear: bool = true
+				for q: Vector3 in taken:
+					if c.distance_to(Vector2(q.x, q.y)) < q.z + maxf(hw, hd) + 2.0:
+						clear = false
+						break
+				if not clear:
+					continue
+				var fh: float = fposmod(hs * 29.71, 1.0)
+				var hgt: float = 4.2 if fh < 0.45 else (7.4 if fh < 0.85 else (10.6 if fh < 0.96 else 17.0))
+				# Counter-clockwise in (x, z) like the baked footprints: (u, v) is a rotation of (x, z).
+				var corners: Array[Vector2] = [c - u * hw - v * hd, c + u * hw - v * hd, c + u * hw + v * hd, c - u * hw + v * hd]
+				var local := PackedVector2Array()
+				var flat: Array = []
+				for q: Vector2 in corners:
+					local.append(q - Vector2(ox, oz))
+					flat.append_array([q.x, q.y])
+				if _touches_road(local, ox, oz, p.y - 2.0, p.y + hgt):
+					continue  # a junction, a bend or a side street: no building over any corridor
+				var fs: float = fposmod(hs * 3.77, 1.0)
+				out.append([hgt, 2 if fs < 0.70 else (1 if fs < 0.95 else 3), flat])  # mostly pale plaster, like the towns here
+				taken.append(Vector3(c.x, c.y, maxf(hw, hd)))
+	return out
+
+
 static func build(d: Dictionary, tx: int, tz: int, h: PackedFloat32Array, n: int, lod: int) -> void:
 	var list: Array = OsmWorld.buildings_in_tile(tx, tz)
+	list = list + _filler(tx, tz, list)
 	if list.is_empty():
 		return
 	var ox: float = tx * TileGen.TILE

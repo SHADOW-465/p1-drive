@@ -101,10 +101,13 @@ void fragment() {
 	float slab_shadow = mix(0.84, 1.0, smoothstep(0.0, 0.10, f.y));
 	wall_diff *= mix(1.0, slab_shadow * floor_tone * bay_tone, (1.0 - is_roof) * (1.0 - plinth) * (1.0 - frieze));
 
-	float wx0 = (style == 0) ? 0.05 : ((style == 2) ? 0.22 : 0.16);
+	// Most low-rise buildings are houses, not shops: plain walls with small punched windows (a one-floor block was all
+	// shopfront glass, which read as offices in a Gulf town).
+	float house = step(b_height, 9.0) * step(hash21(vec2(seed * 0.71, 2.3)), 0.70) * float(style != 0);
+	float wx0 = (style == 0) ? 0.05 : mix((style == 2) ? 0.22 : 0.16, 0.31, house);
 	float wx1 = 1.0 - wx0;
-	float wy0 = (style == 0) ? 0.12 : ((style == 2) ? 0.22 : 0.24);
-	float wy1 = (style == 0) ? 0.92 : 0.84;
+	float wy0 = (style == 0) ? 0.12 : mix((style == 2) ? 0.22 : 0.24, 0.32, house);
+	float wy1 = (style == 0) ? 0.92 : mix(0.84, 0.72, house);
 
 	float win_x = step(wx0, f.x) * step(f.x, wx1);
 	float win_y = step(wy0, f.y) * step(f.y, wy1);
@@ -115,8 +118,8 @@ void fragment() {
 	// Ground-floor glass storefronts with structural piers
 	float shop_x = step(0.10, fract(m_uv.x / 4.8)) * step(fract(m_uv.x / 4.8), 0.90);
 	float shop_y = step(0.32, m_uv.y) * step(m_uv.y, 3.65);
-	float is_shop = shop_x * shop_y * is_ground * (1.0 - is_roof) * (1.0 - plinth);
-	if (is_ground > 0.5) {
+	float is_shop = shop_x * shop_y * is_ground * (1.0 - is_roof) * (1.0 - plinth) * (1.0 - house);
+	if (is_ground > 0.5 && house < 0.5) {
 		is_win = is_shop;
 	}
 
