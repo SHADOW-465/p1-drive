@@ -7,6 +7,7 @@ render_mode cull_disabled;  // decks seen from below (flyovers) must not be see-
 // COLOR.b = surface class (0 road, 0.30 shoulder/kerb, 0.55 sidewalk, 1.0 verge),
 // COLOR.a = >0.5 draw lane markings (0.0 on junction pads; 0.9 = one-way twin carriageway: no centre line).
 
+global uniform float verge_sand;
 global uniform float wetness;
 global uniform float night_factor;
 
@@ -105,6 +106,10 @@ void fragment() {
 		vec3 dirt_tint = mix(vec3(0.84, 0.86, 0.74), vec3(1.06, 1.02, 0.92), macro);
 		vec3 turf_tint = mix(vec3(0.42, 0.72, 0.28), vec3(0.56, 0.84, 0.34), macro);
 		col = v_diff * mix(dirt_tint, turf_tint, is_turf);
+		// Desert maps: the gravel verge takes the sand's colour (keeps the texture's light and dark), not a brown band.
+		float v_lum = dot(v_diff, vec3(0.30, 0.59, 0.11));
+		vec3 sand = vec3(0.40, 0.33, 0.23) * mix(0.88, 1.10, macro) * (0.70 + 0.60 * clamp(v_lum * 3.0, 0.0, 1.0));
+		col = mix(col, sand, verge_sand * (1.0 - is_turf));
 		ao = mix(0.65, 1.0, v_arm.r);
 		rough = clamp(v_arm.g, 0.75, 0.98);
 		spec = 0.25;

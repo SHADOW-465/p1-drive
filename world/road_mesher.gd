@@ -1142,10 +1142,18 @@ static func _strip(edge: int, s: int, e: int, origin: Vector3, verts: PackedVect
 	var merge_clips: Array[Vector3] = _merge_side_clips(edge)  # [start_i, end_i, side]
 	var rights := PackedVector3Array()
 	var ups := PackedVector3Array()
+	var quiet := PackedByteArray()  # 1: no lane lines at this sample (they would lie on an outranking road's lanes)
 	for i: int in range(s, e + 1):
 		var f: Array[Vector3] = _section_frame(edge, i)
 		rights.append(f[1])
 		ups.append(f[2])
+		var q: int = 0
+		if OsmWorld.enabled and RoadGraph.slab_cap(edge, i) >= hw:
+			for lat: float in [0.0, -0.6 * hw, 0.6 * hw]:
+				if _yields_lines(edge, pts[i] + f[1] * lat):
+					q = 1
+					break
+		quiet.append(q)
 	for k: int in range(0, prof.size(), 5):
 		var c: Color = _vcol(type, prof[k + 4], 1.0, RoadGraph.e_width[edge])
 		var dx: float = prof[k + 2] - prof[k]
@@ -1206,6 +1214,8 @@ static func _strip(edge: int, s: int, e: int, origin: Vector3, verts: PackedVect
 					uu0 = x0 - mid
 					uu1 = x1 - mid if not is_equal_approx(prof[k], prof[k + 2]) else uu0 + absf(dy)
 					ci = _vcol(type, prof[k + 4], 0.9, hw + cap)  # 0.9: one-way twin carriageway, no centre yellow
+			if quiet[i - s] == 1:
+				ci.a = 0.0
 			verts.append(p + rt * x0 + up_v * prof[k + 1])
 			verts.append(p + rt * x1 + up_v * prof[k + 3])
 			norms.append(nrm)
@@ -1217,6 +1227,36 @@ static func _strip(edge: int, s: int, e: int, origin: Vector3, verts: PackedVect
 			if i > run_s:
 				var b: int = base + (i - run_s) * 2
 				idx.append_array([b - 2, b, b - 1, b - 1, b, b + 1])
+
+
+## A shallow fork runs two edges' lanes over each other past the junction pad, and both drew their lane lines: the lesser
+## road's lines stop wherever they lie on an outranking road's carriageway at the same height (class, then width, then
+## index), so they never cross its lanes. Twin carriageways are capped apart and never get here.
+static func _yields_lines(edge: int, q: Vector3) -> bool:
+	var codes: Variant = _corridor_grid.get(Vector2i(floori(q.x / CORRIDOR_CELL), floori(q.z / CORRIDOR_CELL)))
+	if codes == null:
+		return false
+	for code: int in codes as PackedInt32Array:
+		var o: int = code >> 16
+		if o == edge or not _outranks(o, edge):
+			continue
+		var ry: float = _seg_hit(o, code & 0xFFFF, q.x, q.z, q.y - 0.4, q.y + 0.4, -SHOULDER_W[RoadGraph.e_type[o]] - 0.3, false, 1.0)
+		if ry > -1e8 and absf(ry - q.y) < 0.4:
+			return true
+	return false
+
+
+const LINE_RANK: PackedInt32Array = [5, 4, 2, 3, 1, 2]  # by road type: HIGHWAY, COUNTRY, MOUNTAIN, CITY, RAMP, RURAL
+
+
+static func _outranks(a: int, b: int) -> bool:
+	var ra: int = LINE_RANK[RoadGraph.e_type[a]]
+	var rb: int = LINE_RANK[RoadGraph.e_type[b]]
+	if ra != rb:
+		return ra > rb
+	if absf(RoadGraph.e_width[a] - RoadGraph.e_width[b]) > 0.5:
+		return RoadGraph.e_width[a] > RoadGraph.e_width[b]
+	return a < b
 
 
 ## Profile x with the paved half-width hw narrowed to cap: paved points scale in, kerb, shoulder and verge keep their width outside it.

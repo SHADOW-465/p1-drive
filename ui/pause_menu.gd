@@ -18,7 +18,7 @@ const CASH_COL: Color = Color(0.45, 0.92, 0.55)
 const F_HEAD: Font = preload("res://assets/fonts/BarlowSemiCondensed-Bold.ttf")
 const F_SEMI: Font = preload("res://assets/fonts/BarlowSemiCondensed-SemiBold.ttf")
 const F_BODY: Font = preload("res://assets/fonts/Barlow-SemiBold.ttf")
-const TAB_NAMES: PackedStringArray = ["HOME", "GRAPHICS", "DISPLAY", "AUDIO", "CONTROLS", "GAMEPLAY"]
+const TAB_NAMES: PackedStringArray = ["MAP", "GRAPHICS", "DISPLAY", "AUDIO", "CONTROLS", "GAMEPLAY"]
 
 var _snap: Dictionary = {}
 var _syncing: bool = false
@@ -41,6 +41,7 @@ var _info_title: Label
 var _info_body: Label
 var _session: Dictionary = {}  # field -> value Label on the Home card
 var _apply_btns: Array[Button] = []
+var map: FullMap  ## the Map tab's live world map (main sets its car)
 
 
 func _ready() -> void:
@@ -126,6 +127,7 @@ func open_menu() -> void:
 	get_tree().paused = true
 	_tabs.current_tab = 0
 	_on_tab_changed(0)
+	map.open_embedded()
 
 
 func close_menu() -> void:
@@ -415,51 +417,50 @@ func _section(parent: Control, text: String) -> void:
 
 # ---------------------------------------------------------------- pages
 
+## Map tab (console style): the menu and the session card down the left, the live world map filling the rest.
 func _build_home_tab() -> void:
 	var page := HBoxContainer.new()
-	page.name = "Home"
-	page.add_theme_constant_override("separation", 40)
+	page.name = "Map"
+	page.add_theme_constant_override("separation", 28)
 	_tabs.add_child(page)
-	var menu := VBoxContainer.new()
-	menu.custom_minimum_size.x = 440.0
-	menu.add_theme_constant_override("separation", 6)
-	page.add_child(menu)
-	menu.add_child(_label("PAUSED", F_SEMI, 16, TEXT_DIM, 4))
-	menu.add_child(_vgap(8))
+	var side := VBoxContainer.new()
+	side.custom_minimum_size.x = 340.0
+	side.add_theme_constant_override("separation", 6)
+	page.add_child(side)
+	side.add_child(_label("PAUSED", F_SEMI, 16, TEXT_DIM, 4))
+	side.add_child(_vgap(4))
 	_resume_btn = _menu_btn("RESUME", close_menu)
-	menu.add_child(_resume_btn)
+	side.add_child(_resume_btn)
 	_respawn_btn = _menu_btn("RESPAWN", func() -> void:
 		close_menu()
 		respawn_requested.emit()
 	)
-	menu.add_child(_respawn_btn)
-	menu.add_child(_menu_btn("SETTINGS", func() -> void: _tabs.current_tab = 1))
-	menu.add_child(_menu_btn("QUIT TO DESKTOP", func() -> void: quit_requested.emit()))
-
+	side.add_child(_respawn_btn)
+	side.add_child(_menu_btn("SETTINGS", func() -> void: _tabs.current_tab = 1))
+	side.add_child(_menu_btn("QUIT TO DESKTOP", func() -> void: quit_requested.emit()))
 	var ps := Control.new()
-	ps.size_flags_horizontal = SIZE_EXPAND_FILL
-	page.add_child(ps)
+	ps.size_flags_vertical = SIZE_EXPAND_FILL
+	side.add_child(ps)
+
 	var card := PanelContainer.new()
-	card.custom_minimum_size.x = 400.0
-	card.size_flags_vertical = SIZE_SHRINK_BEGIN
 	card.add_theme_stylebox_override("panel", _card_style())
-	page.add_child(card)
+	side.add_child(card)
 	var cv := VBoxContainer.new()
-	cv.add_theme_constant_override("separation", 6)
+	cv.add_theme_constant_override("separation", 5)
 	card.add_child(cv)
 	cv.add_child(_label("CURRENT CAR", F_SEMI, 13, TEXT_DIM, 3))
-	var car_lbl := _label("", F_HEAD, 30, TEXT, 0)
+	var car_lbl := _label("", F_HEAD, 26, TEXT, 0)
 	car_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	cv.add_child(car_lbl)
 	_session["car"] = car_lbl
-	cv.add_child(_vgap(8))
+	cv.add_child(_vgap(4))
 	for f: Array in [["cash", "CASH"], ["map", "WORLD"], ["mode", "DRIVE MODE"], ["weather", "WEATHER"]]:
 		var r := HBoxContainer.new()
 		r.add_child(_label(f[1], F_SEMI, 14, TEXT_DIM, 2))
 		var s := Control.new()
 		s.size_flags_horizontal = SIZE_EXPAND_FILL
 		r.add_child(s)
-		var v := _label("", F_HEAD, 18, CASH_COL if f[0] == "cash" else TEXT, 1)
+		var v := _label("", F_HEAD, 17, CASH_COL if f[0] == "cash" else TEXT, 1)
 		r.add_child(v)
 		_session[f[0]] = v
 		cv.add_child(r)
@@ -467,6 +468,21 @@ func _build_home_tab() -> void:
 		line.color = Color(1.0, 1.0, 1.0, 0.08)
 		line.custom_minimum_size.y = 1.0
 		cv.add_child(line)
+
+	# The map, framed: a thin accent line along its top edge.
+	var frame := PanelContainer.new()
+	frame.size_flags_horizontal = SIZE_EXPAND_FILL
+	var fsb := StyleBoxFlat.new()
+	fsb.bg_color = Color(0.05, 0.06, 0.08, 0.92)
+	fsb.border_color = ACCENT
+	fsb.border_width_top = 3
+	frame.add_theme_stylebox_override("panel", fsb)
+	page.add_child(frame)
+	map = FullMap.new()
+	map.name = "PauseMap"
+	map.embedded = true
+	map.clip_contents = true
+	frame.add_child(map)
 
 
 func _refresh_session() -> void:

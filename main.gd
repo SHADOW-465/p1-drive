@@ -32,6 +32,7 @@ var _fall_cool: float = 0.0
 
 func _ready() -> void:
 	get_tree().auto_accept_quit = false
+	get_window().title = "Redline Atlas"  # ponytail: overrides the engine's " (DEBUG)" suffix
 	Origin.reset()
 	car.set_meta("car_id", "p1")
 	_install_car(Settings.arg_value("--car", Settings.car_id))
@@ -94,6 +95,7 @@ func _ready() -> void:
 	full_map = FullMap.new()
 	full_map.name = "FullMap"
 	full_map.car = car
+	pause_menu.map.car = car
 	ui.add_child(full_map)
 	garage_menu = GarageMenu.new()
 	garage_menu.name = "GarageMenu"
@@ -241,6 +243,7 @@ func _swap_car(id: String) -> void:
 	rig.car = car
 	hud.set_car(car)
 	full_map.car = car
+	pause_menu.map.car = car
 	if _autodrive != null:
 		car.player_controlled = false
 	car.set_cockpit_active(rig.mode == CameraRig.Mode.COCKPIT)

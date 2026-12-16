@@ -9,6 +9,7 @@ extends Node
 const SPACING: float = 16.0
 const UP: int = 4  # int(OsmWorld.lattice / SPACING)
 const CARVE_DEPTH: float = 0.35  ## ground under a road sits this far below its drivable surface
+const SLAB_CLEAR: float = 0.15  ## and nowhere under a road's clear corridor or a junction plate does it reach closer than this
 const FILL_MAX: float = 8.0  ## ground up to this far below a road is filled up to it (embankment); deeper stays a gap
 
 var terrain: Terrain3D
@@ -35,6 +36,10 @@ func _ready() -> void:
 	terrain.assets.set_texture_asset(1, _tex("rock_face_03", 0.05))
 	terrain.collision_target = _target
 	_img = _cached_ground()
+	OsmWorld.ground = _img.get_data().to_float32_array()
+	OsmWorld.ground_n = _img.get_width()
+	OsmWorld.ground_step = SPACING
+	RenderingServer.global_shader_parameter_set("verge_sand", 1.0 if OsmWorld.DIR == OsmWorld.MAP_DIRS["cruise"] else 0.0)
 	_import()
 	Origin.shifted.connect(_on_shift)
 	get_tree().node_added.connect(_hide_tile_terrain)
@@ -102,7 +107,11 @@ func _import() -> void:
 	for loc: Vector2i in terrain.data.get_region_locations():
 		terrain.data.remove_regionl(loc, false)
 	var o: float = OsmWorld.origin
-	terrain.data.import_images([_img, null, null], Origin.to_local(Vector3(o, 0.0, o)), 0.0, 1.0)
+	# 4097^2 is 16 regions + 1 vertex: with the world centred on the map's south / west edge that last row fell past
+	# region 15 and Terrain3D refused the whole import (no ground, no ground collision at Al Ghail). The map's far 16 m
+	# edge strip goes; 4096^2 fits at every centre the car can be at.
+	var fit: Image = _img.get_region(Rect2i(0, 0, _img.get_width() - 1, _img.get_height() - 1))
+	terrain.data.import_images([fit, null, null], Origin.to_local(Vector3(o, 0.0, o)), 0.0, 1.0)
 	_regions.assign(terrain.data.get_regions_active())
 	print("T3D import %d ms" % ((Time.get_ticks_usec() - t0) / 1000))
 
@@ -115,7 +124,7 @@ func _cached_ground() -> Image:
 	var ctx := HashingContext.new()
 	ctx.start(HashingContext.HASH_MD5)
 	ctx.update(OsmWorld.terrain.to_byte_array())
-	ctx.update(var_to_bytes([OsmWorld.n, OsmWorld.origin, SPACING, UP, CARVE_DEPTH, FILL_MAX, 3]))
+	ctx.update(var_to_bytes([OsmWorld.n, OsmWorld.origin, SPACING, UP, CARVE_DEPTH, FILL_MAX, SLAB_CLEAR, 5]))
 	for e: int in RoadGraph.e_pts.size():
 		ctx.update(RoadGraph.e_pts[e].to_byte_array())
 		ctx.update(RoadGraph.e_bank[e].to_byte_array())
@@ -176,14 +185,101 @@ func _upsample() -> Image:
 func _carve_roads(h: PackedFloat32Array, m: int) -> void:
 	_bench_roads(h, m, true)
 	_bench_roads(h, m, false)
+	_clear_slabs(h, m)
+
+
+## The nearest-point bench is exact under a planar (graded, banked) road, not on curves, ramps and junction plates where
+## a cell spans road at several heights. Check points across every slab (and a disc over every junction) against the
+## ground the way any renderer / collider reads a cell (either diagonal, or bilinear) and lower the corners only as far
+## as that point needs, weighted by how much each corner counts there (Kaczmarz projection; a few passes converge).
+func _clear_slabs(h: PackedFloat32Array, m: int) -> void:
+	var pts_xz := PackedVector2Array()
+	var tops := PackedFloat32Array()
+	for e: int in RoadGraph.e_pts.size():
+		if RoadGraph.e_elev[e] != 0 or RoadGraph.e_kind[e] == RoadGraph.KIND_TUNNEL:
+			continue
+		var pts: PackedVector3Array = RoadGraph.e_pts[e]
+		var chw: float = RoadMesher.clear_hw(e)
+		var every: int = maxi(1, roundi(3.0 / maxf(RoadGraph.e_step[e], 0.5)))
+		for i: int in range(0, pts.size(), every):
+			var rt: Vector3 = RoadGraph.tangent(e, i).cross(Vector3.UP).normalized()
+			var tb: float = tan(RoadGraph.bank(e, i))
+			for lat: float in [-chw, 0.0, chw]:
+				pts_xz.append(Vector2(pts[i].x + rt.x * lat, pts[i].z + rt.z * lat))
+				tops.append(pts[i].y + lat * tb - SLAB_CLEAR)
+	for n: int in RoadGraph.nodes.size():
+		if RoadGraph.node_edges[n].is_empty() or RoadGraph.e_elev[RoadGraph.node_edges[n][0]] != 0:
+			continue
+		var c: Vector3 = RoadGraph.nodes[n]
+		var rr: float = RoadGraph.node_radius[n] + 4.0
+		var x: float = -rr
+		while x <= rr:
+			var z: float = -rr
+			while z <= rr:
+				if x * x + z * z <= rr * rr:
+					pts_xz.append(Vector2(c.x + x, c.z + z))
+					tops.append(c.y - SLAB_CLEAR)
+				z += 3.0
+			x += 3.0
+	var o: float = OsmWorld.origin
+	var inv: float = 1.0 / SPACING
+	var w := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	for _pass: int in 6:
+		var fixed: int = 0
+		for p: int in pts_xz.size():
+			var gx: float = (pts_xz[p].x - o) * inv
+			var gz: float = (pts_xz[p].y - o) * inv
+			var k: int = floori(gx)
+			var j: int = floori(gz)
+			if k < 0 or j < 0 or k >= m - 1 or j >= m - 1:
+				continue
+			var fx: float = gx - k
+			var fz: float = gz - j
+			var i00: int = j * m + k
+			var ids := PackedInt32Array([i00, i00 + 1, i00 + m, i00 + m + 1])
+			for form: int in 3:  # diagonal 00-11, diagonal 10-01, bilinear
+				if form == 0:
+					if fx >= fz:
+						w[0] = 1.0 - fx; w[1] = fx - fz; w[2] = 0.0; w[3] = fz
+					else:
+						w[0] = 1.0 - fz; w[1] = 0.0; w[2] = fz - fx; w[3] = fx
+				elif form == 1:
+					if fx + fz <= 1.0:
+						w[0] = 1.0 - fx - fz; w[1] = fx; w[2] = fz; w[3] = 0.0
+					else:
+						w[0] = 0.0; w[1] = 1.0 - fz; w[2] = 1.0 - fx; w[3] = fx + fz - 1.0
+				else:
+					w[0] = (1.0 - fx) * (1.0 - fz); w[1] = fx * (1.0 - fz); w[2] = (1.0 - fx) * fz; w[3] = fx * fz
+				var v: float = w[0] * h[ids[0]] + w[1] * h[ids[1]] + w[2] * h[ids[2]] + w[3] * h[ids[3]] - tops[p]
+				if v <= 0.0:
+					continue
+				var ww: float = w[0] * w[0] + w[1] * w[1] + w[2] * w[2] + w[3] * w[3]
+				for q: int in 4:
+					h[ids[q]] -= w[q] * (v + 0.01) / ww
+				fixed += 1
+		print("T3D slab clear pass %d: %d points lowered" % [_pass, fixed])
+		if fixed == 0:
+			break
 
 
 ## fill: raise ground that lies up to FILL_MAX under a road's bench to it (the short road edge meets ground instead of
 ## floating over an embankment gap). Then the cut pass lowers everything over the bench: where roads cross the lower
 ## one wins, so a fill never buries a road.
+## Each vertex takes its bench height from the nearest point of each road (per road, the closest polyline segment), not
+## from every sample within reach: a sample 24 m down a 6 % grade dragged the ground beside the road 1.5 m under it,
+## and a quarter of town street edges stood a metre or more over sunk ground. A plane through vertices on the road's own
+## (graded, banked) plane stays under it, so the slab is still clear of the ground.
 func _bench_roads(h: PackedFloat32Array, m: int, fill: bool) -> void:
 	var o: float = OsmWorld.origin
 	var inv: float = 1.0 / SPACING
+	var stamp := PackedInt32Array()  # road that last touched each vertex
+	stamp.resize(m * m)
+	stamp.fill(-1)
+	var best := PackedFloat32Array()  # that road's nearest squared distance
+	best.resize(m * m)
+	var cap := PackedFloat32Array()
+	cap.resize(m * m)
+	var touched := PackedInt32Array()
 	for e: int in RoadGraph.e_pts.size():
 		if RoadGraph.e_elev[e] != 0 or RoadGraph.e_kind[e] == RoadGraph.KIND_TUNNEL:
 			continue
@@ -191,29 +287,49 @@ func _bench_roads(h: PackedFloat32Array, m: int, fill: bool) -> void:
 		var hw: float = RoadGraph.e_width[e] * 0.5
 		var r: float = hw + SPACING * 1.5  # every corner of a cell the slab touches (cell diagonal 1.41 SPACING)
 		var stride: int = maxi(1, floori(8.0 / maxf(RoadGraph.e_step[e], 0.5)))
-		for i: int in range(0, pts.size(), stride):
-			var c: Vector3 = pts[i]
-			var t: Vector3 = RoadGraph.tangent(e, i)
-			var rt := Vector2(-t.z, t.x).normalized()
-			var tb: float = tan(RoadGraph.bank(e, i))
-			var i0: int = maxi(ceili((c.x - r - o) * inv), 0)
-			var i1: int = mini(floori((c.x + r - o) * inv), m - 1)
-			var j0: int = maxi(ceili((c.z - r - o) * inv), 0)
-			var j1: int = mini(floori((c.z + r - o) * inv), m - 1)
-			for j: int in range(j0, j1 + 1):
-				var dz: float = o + j * SPACING - c.z
+		touched.clear()
+		var i: int = 0
+		while i < pts.size() - 1 or pts.size() == 1:
+			var j: int = mini(i + stride, pts.size() - 1)
+			var a: Vector3 = pts[i]
+			var b: Vector3 = pts[j]
+			var ab := Vector2(b.x - a.x, b.z - a.z)
+			var ab2: float = maxf(ab.length_squared(), 1e-6)
+			var rt := Vector2(-ab.y, ab.x).normalized() if ab2 > 1e-4 else Vector2(1.0, 0.0)
+			var tb_a: float = tan(RoadGraph.bank(e, i))
+			var tb_b: float = tan(RoadGraph.bank(e, j))
+			var i0: int = maxi(ceili((minf(a.x, b.x) - r - o) * inv), 0)
+			var i1: int = mini(floori((maxf(a.x, b.x) + r - o) * inv), m - 1)
+			var j0: int = maxi(ceili((minf(a.z, b.z) - r - o) * inv), 0)
+			var j1: int = mini(floori((maxf(a.z, b.z) + r - o) * inv), m - 1)
+			for jj: int in range(j0, j1 + 1):
+				var vz: float = o + jj * SPACING - a.z
 				for k: int in range(i0, i1 + 1):
-					var dx: float = o + k * SPACING - c.x
-					if dx * dx + dz * dz > r * r:
+					var vx: float = o + k * SPACING - a.x
+					var t: float = clampf((vx * ab.x + vz * ab.y) / ab2, 0.0, 1.0)
+					var dx: float = vx - ab.x * t
+					var dz: float = vz - ab.y * t
+					var d2: float = dx * dx + dz * dz
+					if d2 > r * r:
 						continue
+					var idx: int = jj * m + k
+					if stamp[idx] == e and best[idx] <= d2:
+						continue
+					if stamp[idx] != e:
+						stamp[idx] = e
+						touched.append(idx)
+					best[idx] = d2
 					var lat: float = clampf(dx * rt.x + dz * rt.y, -hw, hw)
-					var cap: float = c.y + lat * tb - CARVE_DEPTH
-					var idx: int = j * m + k
-					if fill:
-						if h[idx] < cap and h[idx] > cap - FILL_MAX:
-							h[idx] = cap
-					elif h[idx] > cap:
-						h[idx] = cap
+					cap[idx] = lerpf(a.y, b.y, t) + lat * lerpf(tb_a, tb_b, t) - CARVE_DEPTH
+			if j == pts.size() - 1:
+				break
+			i = j
+		for idx: int in touched:
+			if fill:
+				if h[idx] < cap[idx] and h[idx] > cap[idx] - FILL_MAX:
+					h[idx] = cap[idx]
+			elif h[idx] > cap[idx]:
+				h[idx] = cap[idx]
 
 
 ## Terrain3D is the ground now; the old tile terrain mesh would z-fight it.

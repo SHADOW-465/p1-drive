@@ -5,6 +5,7 @@ extends Control
 ## R6c: click or F sets a road waypoint (a second click or F clears it) and draws the GPS route.
 
 var car: Car
+var embedded: bool = false  ## the pause menu's Map tab: no header, no M/Esc handling, mouse + C/F only
 
 var _canvas: _FullMapCanvas
 var _loc_lbl: Label
@@ -23,8 +24,9 @@ var _drawn_sig: Array = []
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	visible = false
+	if not embedded:
+		set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+		visible = false
 	MapData.ensure_roads()
 	MapData.start_bake_bg()
 	_build_ui()
@@ -32,14 +34,14 @@ func _ready() -> void:
 
 func _input(event: InputEvent) -> void:
 	# While the map is up, consume keys before the pause menu's _unhandled_input.
-	if not visible:
+	if not is_visible_in_tree():
 		return
-	if event.is_action_pressed("map_toggle") or event.is_action_pressed("pause") or event.is_action_pressed("ui_cancel"):
+	if not embedded and (event.is_action_pressed("map_toggle") or event.is_action_pressed("pause") or event.is_action_pressed("ui_cancel")):
 		close_map()
 		get_viewport().set_input_as_handled()
 	elif event is InputEventKey and (event as InputEventKey).pressed:
 		var ke := event as InputEventKey
-		if ke.physical_keycode == KEY_SPACE or ke.physical_keycode == KEY_C:
+		if ke.physical_keycode == KEY_SPACE and not embedded or ke.physical_keycode == KEY_C:
 			_center_on_player(true)
 			get_viewport().set_input_as_handled()
 		elif ke.physical_keycode == KEY_F and not ke.echo:
@@ -54,7 +56,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if visible or get_tree().paused:
+	if embedded or visible or get_tree().paused:
 		return
 	if event.is_action_pressed("map_toggle"):
 		open_map()
@@ -76,6 +78,15 @@ func open_map() -> void:
 	# --shot=<frame> keeps the tree running so the frame counter can save the picture.
 	get_tree().paused = Settings.arg_value("--shot", "") == ""
 	_canvas.queue_redraw()
+
+
+## Pause menu opened: centre on the car at street-network zoom, the way a console pause map opens.
+func open_embedded() -> void:
+	MapData.ensure_roads()
+	MapData.start_bake_bg()
+	_opened_once = true
+	_zoom = 0.10
+	_center_on_player(false)
 
 
 func close_map() -> void:
@@ -130,9 +141,21 @@ func _clamp_cam() -> void:
 
 
 func _process(dt: float) -> void:
-	if not visible:
+	if not is_visible_in_tree():
 		return
 	_pulse_t += dt
+	var pan: Vector2 = Vector2.ZERO if embedded else _key_pan()  # embedded: WASD / Q / E belong to the pause menu
+	if pan.length_squared() > 0.0:
+		_cam_xz += pan.normalized() * (680.0 / _zoom) * dt
+		_clamp_cam()
+	if not embedded and Input.is_physical_key_pressed(KEY_E):
+		_zoom_at(_canvas.size * 0.5, 1.0 + 1.4 * dt)
+	if not embedded and Input.is_physical_key_pressed(KEY_Q):
+		_zoom_at(_canvas.size * 0.5, maxf(1.0 - 1.4 * dt, 0.5))
+	_process_view()
+
+
+func _key_pan() -> Vector2:
 	var pan := Vector2.ZERO
 	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
 		pan.x -= 1.0
@@ -142,15 +165,10 @@ func _process(dt: float) -> void:
 		pan.y -= 1.0
 	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
 		pan.y += 1.0
-	if pan.length_squared() > 0.0:
-		_cam_xz += pan.normalized() * (680.0 / _zoom) * dt
-		_clamp_cam()
+	return pan
 
-	if Input.is_physical_key_pressed(KEY_E):
-		_zoom_at(_canvas.size * 0.5, 1.0 + 1.4 * dt)
-	if Input.is_physical_key_pressed(KEY_Q):
-		_zoom_at(_canvas.size * 0.5, maxf(1.0 - 1.4 * dt, 0.5))
 
+func _process_view() -> void:
 	_sync_player()
 	_canvas.bg_tex = MapData.poll_bg_texture()
 	_canvas.cam_xz = _cam_xz
@@ -162,7 +180,8 @@ func _process(dt: float) -> void:
 	if car != null:
 		var cw: Vector3 = Origin.to_world(car.global_position)
 		car_s = "%.1f, %.1f" % [cw.x, cw.z]
-	_loc_lbl.text = "%.1f km  car %s  cursor %.1f, %.1f" % [RoadGraph.total_km(), car_s, cur.x, cur.y]
+	if not embedded:
+		_loc_lbl.text = "%.1f km  car %s  cursor %.1f, %.1f" % [RoadGraph.total_km(), car_s, cur.x, cur.y]
 	# Roads/labels redraw only on pan (> 0.25 px), zoom, resize, bg bake, or GPS change; the pulsing
 	# player marker lives on its own cheap layer and the cursor label above is a Label, so neither forces a road redraw.
 	var sig: Array = [_canvas.size, _canvas.bg_tex != null, GpsRoute.active, GpsRoute.reachable, GpsRoute.waypoint, GpsRoute.route_pts.size(), roundi(GpsRoute.remain_m)]
@@ -226,6 +245,9 @@ func _on_canvas_gui_input(event: InputEvent) -> void:
 
 
 func _build_ui() -> void:
+	if embedded:
+		_build_embedded()
+		return
 	var root := VBoxContainer.new()
 	root.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	root.add_theme_constant_override("separation", 0)
@@ -286,6 +308,30 @@ func _build_ui() -> void:
 	_canvas.add_child(_canvas.marker)
 
 
+func _build_embedded() -> void:
+	_canvas = _FullMapCanvas.new()
+	_canvas.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_canvas.clip_contents = true
+	_canvas.mouse_filter = Control.MOUSE_FILTER_STOP
+	_canvas.gui_input.connect(_on_canvas_gui_input)
+	add_child(_canvas)
+	_canvas.marker = _PlayerLayer.new()
+	_canvas.marker.map = _canvas
+	_canvas.marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_canvas.marker.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_canvas.add_child(_canvas.marker)
+	# Location and route over the top-left corner; the canvas legend carries the controls.
+	_loc_lbl = Label.new()
+	_loc_lbl.position = Vector2(16.0, 12.0)
+	_loc_lbl.add_theme_font_override("font", PauseMenu.F_HEAD)
+	_loc_lbl.add_theme_font_size_override("font_size", 20)
+	_loc_lbl.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
+	_loc_lbl.add_theme_constant_override("outline_size", 6)
+	_loc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_loc_lbl)
+	_canvas.help = "Drag: Pan   •   Wheel: Zoom   •   Click or F: Waypoint (again clears)   •   C: Centre on car"
+
+
 func _make_btn(txt: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = txt
@@ -312,6 +358,7 @@ class _FullMapCanvas extends Control:
 	var player_heading: float = 0.0
 	var pulse_t: float = 0.0
 	var marker: _PlayerLayer = null
+	var help: String = "Drag / WASD: Pan   •   Scroll: Zoom   •   Click or F: Waypoint (again clears)   •   Space: Center   •   M / Esc: Close"
 
 	func _world_to_screen(w: Vector2) -> Vector2:
 		return size * 0.5 + (w - cam_xz) * zoom
@@ -426,7 +473,7 @@ class _FullMapCanvas extends Control:
 
 	func _draw_overlays(font: Font) -> void:
 		# Bottom-left legend + controls
-		var leg_r := Rect2(16.0, size.y - 68.0, 760.0, 52.0)
+		var leg_r := Rect2(16.0, size.y - 68.0, minf(760.0, size.x - 250.0), 52.0)
 		draw_rect(leg_r, Color(0.05, 0.065, 0.095, 0.84), true)
 		draw_rect(leg_r, Color(0.28, 0.34, 0.42, 0.65), false, 1.0)
 		if font != null:
@@ -444,7 +491,7 @@ class _FullMapCanvas extends Control:
 				draw_rect(Rect2(lx, ly - 5.0, 16.0, 5.0), it[1] as Color, true)
 				draw_string(font, Vector2(lx + 22.0, ly + 2.0), str(it[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.90, 0.93, 0.97))
 				lx += 96.0
-			draw_string(font, Vector2(28.0, size.y - 24.0), "Drag / WASD: Pan   •   Scroll: Zoom   •   Click or F: Waypoint (again clears)   •   Space: Center   •   M / Esc: Close", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.68, 0.73, 0.80))
+			draw_string(font, Vector2(28.0, size.y - 24.0), help, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.68, 0.73, 0.80))
 
 		# Bottom-right scale bar + compass
 		var scale_choices: PackedFloat32Array = PackedFloat32Array([100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0])

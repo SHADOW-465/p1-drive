@@ -53,6 +53,72 @@ func _scan() -> void:
 				Origin.shift_by(d)
 				_t3d_audit()
 		return
+	if Settings.has_arg("--sunk"):
+		# Dev: how far the ground beside each ground road (just past its sidewalk / verge) sits under the road edge.
+		var br := main.get_node(^"T3dBridge") as T3dBridge
+		for ty: int in [RoadGraph.CITY, RoadGraph.HIGHWAY, -1]:
+			var hist: PackedInt32Array = [0, 0, 0, 0, 0]
+			var cut: int = 0  # sunk because a carve lowered the ground under the raw raster
+			var low: int = 0  # sunk because the raw raster itself lies under the road
+			var worst: Array = []
+			for e: int in RoadGraph.e_pts.size():
+				var et: int = RoadGraph.e_type[e]
+				if RoadGraph.e_elev[e] != 0 or RoadGraph.e_kind[e] == RoadGraph.KIND_TUNNEL or (et != ty if ty >= 0 else et in [RoadGraph.CITY, RoadGraph.HIGHWAY]):
+					continue
+				var pts: PackedVector3Array = RoadGraph.e_pts[e]
+				var out: float = RoadMesher.half_width(e) + 3.0
+				for i: int in range(0, pts.size(), 4):
+					var rt: Vector3 = RoadGraph.right(e, i)
+					for s: float in [-1.0, 1.0]:
+						var q: Vector3 = pts[i] + rt * (s * out)
+						var h: float = _t3d_h(br, q.x, q.z)
+						if is_nan(h) or RoadMesher.corridor_top(q.x, q.z, -1e9, 1e9, 0.0) > -1e8:
+							continue  # another road there
+						var d: float = pts[i].y - h
+						hist[clampi(int(d), 0, 4)] += 1
+						if d > 1.0:
+							cut += 1 if OsmWorld.height(q.x, q.z) - h > 0.5 else 0
+							low += 1 if pts[i].y - OsmWorld.height(q.x, q.z) > 1.0 else 0
+						if d > 1.5 and worst.size() < 3000:
+							worst.append([d, q])
+			worst.sort_custom(func(x: Array, y: Array) -> bool: return x[0] > y[0])
+			print("SUNK type %d drop 0-1 m %d, 1-2 %d, 2-3 %d, 3-4 %d, 4+ %d | of >1 m: carved down %d, raster low %d" % [ty, hist[0], hist[1], hist[2], hist[3], hist[4], cut, low])
+			for w_i: int in mini(12, worst.size()):
+				print("  %.1f m at %.0f,%.0f" % [worst[w_i][0], worst[w_i][1].x, worst[w_i][1].z])
+		return
+	var gq: PackedStringArray = Settings.arg_value("--ground", "").split(",", false)
+	if gq.size() == 2:
+		# Dev: Terrain3D ground (corner reads) vs raw raster on a 5x5 grid +-200 m around x,z.
+		var br := main.get_node(^"T3dBridge") as T3dBridge
+		for dz: float in [-200.0, -100.0, 0.0, 100.0, 200.0]:
+			var line: String = "GROUND z%+.0f:" % dz
+			for dx: float in [-200.0, -100.0, 0.0, 100.0, 200.0]:
+				var x: float = float(gq[0]) + dx
+				var z: float = float(gq[1]) + dz
+				line += "  %.1f/%.1f" % [br.height(x, z), OsmWorld.terrain[clampi(roundi((z - OsmWorld.origin) / OsmWorld.lattice), 0, OsmWorld.n - 1) * OsmWorld.n + clampi(roundi((x - OsmWorld.origin) / OsmWorld.lattice), 0, OsmWorld.n - 1)]]
+			print(line)
+		return
+	if Settings.has_arg("--forks"):
+		# Dev: ground junctions where two arms leave within 15 deg of each other (shallow Y forks / slip roads).
+		var found: int = 0
+		for nd: int in RoadGraph.nodes.size():
+			var es: PackedInt32Array = RoadGraph.node_edges[nd]
+			if es.size() < 3 or found >= 12:
+				continue
+			var dirs: Array[Vector2] = []
+			for e: int in es:
+				var pts: PackedVector3Array = RoadGraph.e_pts[e]
+				var kk: int = mini(roundi(25.0 / RoadGraph.e_step[e]), pts.size() - 1)
+				var q: Vector3 = pts[kk] if RoadGraph.e_a[e] == nd else pts[pts.size() - 1 - kk]
+				dirs.append(Vector2(q.x - RoadGraph.nodes[nd].x, q.z - RoadGraph.nodes[nd].z).normalized())
+			for x: int in dirs.size():
+				for y: int in range(x + 1, dirs.size()):
+					if dirs[x].dot(dirs[y]) > cos(deg_to_rad(15.0)) and RoadGraph.e_elev[es[x]] == 0 and RoadGraph.e_elev[es[y]] == 0:
+						found += 1
+						var c: Vector3 = RoadGraph.nodes[nd]
+						var back: Vector2 = -(dirs[x] + dirs[y]).normalized() * 40.0
+						print("FORK node %d at %.0f,%.0f types %d/%d widths %.0f/%.0f approach-from %.0f,%.0f" % [nd, c.x, c.z, RoadGraph.e_type[es[x]], RoadGraph.e_type[es[y]], RoadGraph.e_width[es[x]], RoadGraph.e_width[es[y]], c.x + back.x, c.z + back.y])
+		return
 	if Settings.has_arg("--towns"):
 		# Dev: the 2 km cells with the most city-street samples, with one city sample in each to spawn on.
 		var cells: Dictionary[Vector2i, int] = {}
@@ -276,7 +342,7 @@ func _t3d_audit() -> void:
 			var rt: Vector3 = RoadGraph.right(e, i)
 			for f: float in [-0.8, 0.0, 0.8]:
 				var q: Vector3 = pts[i] + rt * (f * hw)
-				var h: float = br.height(q.x, q.z)
+				var h: float = _t3d_h(br, q.x, q.z)
 				if is_nan(h):
 					continue
 				n += 1
@@ -294,6 +360,25 @@ func _t3d_audit() -> void:
 	print("T3D AUDIT samples %d poke>5cm %d (%.2f%%) poke>30cm %d" % [n, poke, 100.0 * poke / maxf(n, 1), poke30])
 	for w_i: int in mini(15, worst.size()):
 		print("  %.2f m at %s edge %d" % [worst[w_i][0], str((worst[w_i][1] as Vector3).snapped(Vector3.ONE * 0.1)), worst[w_i][2]])
+
+
+## Terrain3D's get_height returns the cell corner's height (no interpolation): read the four corners and take the
+## highest of either diagonal's triangle and bilinear, the most any renderer or collider can put there.
+func _t3d_h(br: T3dBridge, x: float, z: float) -> float:
+	var s: float = T3dBridge.SPACING
+	var gx: float = (x - OsmWorld.origin) / s
+	var gz: float = (z - OsmWorld.origin) / s
+	var x0: float = OsmWorld.origin + floorf(gx) * s
+	var z0: float = OsmWorld.origin + floorf(gz) * s
+	var fx: float = gx - floorf(gx)
+	var fz: float = gz - floorf(gz)
+	var h00: float = br.height(x0, z0)
+	var h10: float = br.height(x0 + s, z0)
+	var h01: float = br.height(x0, z0 + s)
+	var h11: float = br.height(x0 + s, z0 + s)
+	var t1: float = h00 + (h10 - h00) * fx + (h11 - h10) * fz if fx >= fz else h00 + (h01 - h00) * fz + (h11 - h01) * fx
+	var t2: float = h00 + (h10 - h00) * fx + (h01 - h00) * fz if fx + fz <= 1.0 else h11 + (h01 - h11) * (1.0 - fx) + (h10 - h11) * (1.0 - fz)
+	return maxf(maxf(t1, t2), lerpf(lerpf(h00, h10, fx), lerpf(h01, h11, fx), fz))
 
 
 var _aud: Array[Vector2i] = []  # (edge, sample) still to visit

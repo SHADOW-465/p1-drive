@@ -114,6 +114,8 @@ static func load_file(path: String) -> void:
 	_smooth_highway_kinks()
 	_bridge_approaches()
 	_smooth_profiles()
+	_level_twins(false)
+	_level_twins(true)  # after the twins settle: a lesser road follows where the greater one ended up
 	_fit_carriageways()
 	_plane_junctions()
 	_plane_clusters()
@@ -1206,6 +1208,230 @@ static func _seg_dist_xz(p: Vector3, pts: PackedVector3Array, i: int) -> float:
 		var t: float = clampf((Vector2(p.x, p.z) - a).dot(ab) / l2, 0.0, 1.0)
 		best = minf(best, (a + ab * t - Vector2(p.x, p.z)).length())
 	return best
+
+
+## Dual carriageways are separate OSM ways, each surveyed and smoothed on its own: across a flat median one side sat
+## a metre or more over the other. Each motorway / trunk carriageway (the classes OSM splits into twins; town streets
+## here are all single 6 m ways) moves halfway to its parallel twin (same class, similar width,
+## beside it within TWIN_LAT), the offset ramped in and out over TWIN_FADE along the road and faded out over TWIN_FADE into
+## any junction. Continuation nodes move with the average of their two edges, so chains stay joined.
+## A lesser road whose strip overlaps a motorway / trunk road beside it (a town street drawn along the motorway, ~1 m
+## lower: the car drove into the motorway slab and ended up under it) takes that road's height instead.
+const TWIN_LAT: float = 30.0
+const TWIN_GAP: float = 40.0  # unpaired stretch this short inside a run keeps the offset
+const TWIN_SMOOTH: float = 10.0
+const TWIN_FADE: float = 30.0
+const TWIN_DY: float = 3.0  # wider gaps are carriageways terraced into a hillside on purpose; leave them
+const OVER_DY: float = 4.0  # a lesser ground road overlapping a greater one this close in height takes its height
+const OVER_WALK: float = 2.5  # RoadMesher.SIDEWALK; naming RoadMesher here ran its static init mid-load (half-built profiles)
+const OVER_SINK: float = 0.04  # ... this much under it, so the two surfaces never z-fight where both are drawn
+const TWIN_EVERY: int = 4  # check every 4th sample (~8-16 m); the offset is smoothed over 80 m anyway
+
+
+static func _twin_rank(e: int) -> int:
+	return 2 if e_type[e] == HIGHWAY else (1 if e_type[e] == COUNTRY else 0)
+
+
+static func _level_twins(over_pass: bool) -> void:
+	if not OsmWorld.enabled:
+		return
+	var t0: int = Time.get_ticks_msec()
+	var ok := PackedByteArray()
+	ok.resize(e_pts.size())
+	var lo := PackedVector2Array()
+	var hi := PackedVector2Array()
+	lo.resize(e_pts.size())
+	hi.resize(e_pts.size())
+	const CELL: float = 32.0  # >= TWIN_LAT: a twin sample lies in this sample's cell or a neighbour
+	var grid: Dictionary[Vector2i, Array] = {}
+	var dir := PackedVector2Array()
+	dir.resize(e_pts.size())
+	for e: int in e_pts.size():
+		var pts: PackedVector3Array = e_pts[e]
+		if e_elev[e] != 0 or e_kind[e] == KIND_TUNNEL or (e_type[e] == RAMP and not over_pass) or pts.size() < 4:
+			continue
+		ok[e] = 1  # a ramp is never a twin, but where it overlaps the motorway it sits under that surface
+		if _twin_rank(e) == 0:
+			continue  # town / rural / mountain roads only ever move (onto a road they overlap); nothing moves onto them
+		var a := Vector2(1e9, 1e9)
+		var b := Vector2(-1e9, -1e9)
+		for q: Vector3 in pts:
+			a = a.min(Vector2(q.x, q.z))
+			b = b.max(Vector2(q.x, q.z))
+		lo[e] = a
+		hi[e] = b
+		dir[e] = Vector2(pts[pts.size() - 1].x - pts[0].x, pts[pts.size() - 1].z - pts[0].z).normalized()
+		for i: int in range(0, pts.size(), maxi(1, floori(16.0 / maxf(e_step[e], 0.5)))):
+			var key := Vector2i(floori(pts[i].x / CELL), floori(pts[i].z / CELL))
+			if not grid.has(key):
+				grid[key] = []
+			var arr: Array = grid[key]  # shared, appended in place
+			if arr.is_empty() or arr[arr.size() - 1] != e:
+				arr.append(e)
+	var hot: Dictionary[Vector2i, bool] = {}  # cells with a rank-1+ road in them or a neighbour: the only ones worth a look
+	for key: Vector2i in grid:
+		for dz: int in range(-1, 2):
+			for dx: int in range(-1, 2):
+				hot[key + Vector2i(dx, dz)] = true
+	var delta: Array[PackedFloat32Array] = []
+	delta.resize(e_pts.size())
+	var hist := PackedInt32Array([0, 0, 0, 0])
+	var worst := Vector4(0.0, 0.0, 0.0, 0.0)  # gap, x, z, lat of the widest gap (printed for a look in game)
+	var n_over: int = 0
+	for e: int in e_pts.size():
+		if ok[e] == 0 or (_twin_rank(e) == 2 if over_pass else _twin_rank(e) == 0):
+			continue
+		var pts: PackedVector3Array = e_pts[e]
+		var n: int = pts.size()
+		var partners: Dictionary[int, bool] = {}
+		var seen_c: Dictionary[Vector2i, bool] = {}
+		for i: int in range(0, n, maxi(1, floori(16.0 / maxf(e_step[e], 0.5)))):
+			var c0 := Vector2i(floori(pts[i].x / CELL), floori(pts[i].z / CELL))
+			if seen_c.has(c0) or not hot.has(c0):
+				continue
+			seen_c[c0] = true
+			for dz: int in range(-1, 2):
+				for dx: int in range(-1, 2):
+					for o: int in grid.get(c0 + Vector2i(dx, dz), []):
+						if o == e or partners.has(o):
+							continue
+						var twin: bool = e_type[o] == e_type[e] and absf(dir[e].dot(dir[o])) >= 0.7 and e_width[o] >= e_width[e] * 0.5 and e_width[o] <= e_width[e] * 2.0
+						if (_twin_rank(o) > _twin_rank(e)) if over_pass else twin:
+							partners[o] = true
+		if partners.is_empty():
+			continue
+		var d := PackedFloat32Array()
+		d.resize(n)
+		var best := PackedFloat32Array()
+		best.resize(n)
+		best.fill(1e9)
+		var ov := PackedByteArray()  # 1: sample follows an overlapping greater road, not a twin
+		ov.resize(n)
+		var paired: int = 0
+		for o: int in partners:
+			var po: PackedVector3Array = e_pts[o]
+			var over: bool = _twin_rank(o) > _twin_rank(e)
+			var lat_max: float = TWIN_LAT
+			if over:  # paved (and sidewalk) strips overlapping in plan
+				lat_max = (e_width[e] + e_width[o]) * 0.5 + (OVER_WALK if e_type[e] == CITY else 0.0)
+			var j: int = -1
+			for i: int in range(0, n, TWIN_EVERY):
+				var p: Vector3 = pts[i]
+				if p.x < lo[o].x - TWIN_LAT or p.x > hi[o].x + TWIN_LAT or p.z < lo[o].y - TWIN_LAT or p.z > hi[o].y + TWIN_LAT:
+					continue
+				var p2 := Vector2(p.x, p.z)
+				if j < 0:
+					var bd: float = 1e18
+					for k: int in range(0, po.size(), 4):
+						var dd: float = p2.distance_squared_to(Vector2(po[k].x, po[k].z))
+						if dd < bd:
+							bd = dd
+							j = k
+				else:
+					while j + 1 < po.size() and p2.distance_squared_to(Vector2(po[j + 1].x, po[j + 1].z)) < p2.distance_squared_to(Vector2(po[j].x, po[j].z)):
+						j += 1
+					while j > 0 and p2.distance_squared_to(Vector2(po[j - 1].x, po[j - 1].z)) < p2.distance_squared_to(Vector2(po[j].x, po[j].z)):
+						j -= 1
+				var q: Vector3 = po[j]
+				var off := Vector2(q.x - p.x, q.z - p.z)
+				if off.length_squared() > lat_max * lat_max or absf(q.y - p.y) > (OVER_DY if over else TWIN_DY):
+					continue
+				var t3: Vector3 = tangent(e, i)
+				var f2 := Vector2(t3.x, t3.z).normalized()
+				var lat: float = absf(off.cross(f2))
+				if absf(off.dot(f2)) > e_step[o] + 0.5 or (lat < 1.0 and not over) or lat >= best[i]:
+					continue
+				var to3: Vector3 = tangent(o, j)
+				# A ramp meets the motorway at a shared node and overlaps it through the gore: that is exactly where it must
+				# sit under the motorway (it stood 5-10 cm proud and lifted wheels at 195 km/h), so only twins skip it.
+				if absf(f2.dot(Vector2(to3.x, to3.z).normalized())) < 0.94 or (not over and _junction_neighbour(e, o, p)):
+					continue
+				best[i] = lat
+				d[i] = q.y - p.y - OVER_SINK if over else (q.y - p.y) * 0.5
+				ov[i] = 1 if over else 0
+				if over:
+					n_over += 1
+				elif absf(q.y - p.y) > worst.x:
+					worst = Vector4(absf(q.y - p.y), p.x, p.z, lat)
+		for i: int in range(0, n, TWIN_EVERY):
+			if best[i] < 1e9:
+				paired += 1
+				if ov[i] == 1:
+					continue
+				hist[clampi(int(absf(d[i]) * 2.0 / 0.5) if absf(d[i]) * 2.0 < 1.0 else (2 if absf(d[i]) * 2.0 < 2.0 else 3), 0, 3)] += 1
+		if paired < 2:
+			continue
+		# Full offset along each paired run (gaps up to TWIN_GAP bridged), ramping to 0 over TWIN_FADE outside it, then a
+		# light smoothing. A box over +-40 m averaged a 20 m overlap with untouched road down to a few centimetres.
+		var prev := PackedInt32Array()
+		prev.resize(n)
+		var last: int = -1
+		for i: int in n:
+			if i % TWIN_EVERY == 0 and best[i] < 1e9:
+				last = i
+			prev[i] = last
+		var nxt: int = -1
+		var out := PackedFloat32Array()
+		out.resize(n)
+		for i: int in range(n - 1, -1, -1):
+			if i % TWIN_EVERY == 0 and best[i] < 1e9:
+				nxt = i
+			var pv: int = prev[i]
+			if pv >= 0 and nxt >= 0 and (nxt - pv) * e_step[e] <= TWIN_GAP:
+				out[i] = d[pv] if nxt == pv else lerpf(d[pv], d[nxt], float(i - pv) / float(nxt - pv))
+			else:
+				var da: float = (i - pv) * e_step[e] if pv >= 0 else 1e9
+				var db: float = (nxt - i) * e_step[e] if nxt >= 0 else 1e9
+				var src: int = pv if da <= db else nxt
+				out[i] = d[src] * smoothstep(TWIN_FADE, 0.0, minf(da, db))
+		delta[e] = _box_pinned(out, maxi(roundi(TWIN_SMOOTH / maxf(e_step[e], 0.5)), 1))
+	# Each node moves by the mean offset of its leveled edges' ends, and every edge at it (leveled or not: a ramp at a
+	# motorway merge) fades from that node offset, so a junction neither dips nor steps. Pinning junctions at 0 left a
+	# 10 cm V-sag at a merge that kicked the car at 190 km/h. Nodes touching a bridge or tunnel stay put.
+	var node_d := PackedFloat32Array()
+	node_d.resize(nodes.size())
+	for nd: int in nodes.size():
+		var es: PackedInt32Array = node_edges[nd]
+		var sum: float = 0.0
+		var cnt: int = 0
+		var fixed: bool = false
+		for e: int in es:
+			if e_elev[e] != 0 or e_kind[e] == KIND_TUNNEL:
+				fixed = true
+				break
+			if not delta[e].is_empty():
+				sum += delta[e][0] if e_a[e] == nd else delta[e][delta[e].size() - 1]
+				cnt += 1
+		if not fixed and cnt > 0:
+			node_d[nd] = sum / cnt
+	var moved: int = 0
+	for e: int in e_pts.size():
+		var d: PackedFloat32Array = delta[e]
+		var na: int = e_a[e]
+		var nb: int = e_b[e]
+		if d.is_empty() and node_d[na] == 0.0 and node_d[nb] == 0.0:
+			continue
+		var pts: PackedVector3Array = e_pts[e]
+		var n: int = pts.size()
+		for i: int in n:
+			var v: float = d[i] if not d.is_empty() else 0.0
+			var sa: float = i * e_step[e]
+			var sb: float = (n - 1 - i) * e_step[e]
+			# Node offsets run straight end to end; the edge's own offset fades in TWIN_FADE from each end (short edges:
+			# the far end's fade must not move the near end off its node).
+			var base: float = lerpf(node_d[na], node_d[nb], sa / maxf(sa + sb, 1e-3))
+			v = base + (v - base) * clampf(minf(sa, sb) / TWIN_FADE, 0.0, 1.0)
+			var q: Vector3 = pts[i]
+			q.y += v
+			pts[i] = q
+		e_pts[e] = pts
+		moved += 1
+	for nd: int in nodes.size():
+		var np: Vector3 = nodes[nd]  # nodes[nd].y += ... does not write back into a static packed array
+		np.y += node_d[nd]
+		nodes[nd] = np
+	# ponytail: ~2 s of boot on the cruise map; cache RoadGraph's processed arrays (like T3dBridge's ground) if boot drags.
+	print("TWINS pass %d: %d overlap samples (lesser road onto the greater); %d edges leveled; twin height gap 0-0.5 m %d, 0.5-1 %d, 1-2 %d, 2+ %d samples (widest %.1f m at %.0f,%.0f, %.0f m apart); %d ms" % [1 if over_pass else 0, n_over, moved, hist[0], hist[1], hist[2], hist[3], worst.x, worst.y, worst.z, worst.w, Time.get_ticks_msec() - t0])
 
 
 static func _fit_carriageways() -> void:

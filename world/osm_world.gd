@@ -27,6 +27,9 @@ static var n: int = 513  # raster points per side
 static var lattice: float = 64.0
 static var origin: float = -16384.0
 static var terrain: PackedFloat32Array = []
+static var ground: PackedFloat32Array = []  ## T3dBridge's carved ground grid once built (else empty: raw raster)
+static var ground_n: int = 0
+static var ground_step: float = 16.0
 static var weights: PackedByteArray = []  # 6 planes: CITY, FOREST, DESERT, MOUNTAIN, HILLS, COAST
 static var meta: Dictionary = {}
 static var _buildings: Dictionary = {}
@@ -105,6 +108,8 @@ static func _add_water(y: float, pts: Array) -> void:
 
 ## Catmull-Rom bicubic height of the conformed terrain raster (no noise).
 static func height(wx: float, wz: float) -> float:
+	if not ground.is_empty():
+		return _ground_h(wx, wz)
 	var fx: float = clampf((wx - origin) / lattice, 0.0, n - 1.001)
 	var fz: float = clampf((wz - origin) / lattice, 0.0, n - 1.001)
 	var ix: int = int(fx)
@@ -121,6 +126,20 @@ static func height(wx: float, wz: float) -> float:
 			acc += wxs[i] * terrain[row + clampi(ix + i - 1, 0, n - 1)]
 		h += wzs[j] * acc
 	return h
+
+
+## The ground as drawn (T3dBridge's road-carved Terrain3D grid, set once it is built): buildings, trees and props
+## seated on the raw raster floated over carved benches and sank into filled embankments. Bilinear, which lies between
+## the cell's two triangulations (render / collider).
+static func _ground_h(wx: float, wz: float) -> float:
+	var fx: float = clampf((wx - origin) / ground_step, 0.0, ground_n - 1.001)
+	var fz: float = clampf((wz - origin) / ground_step, 0.0, ground_n - 1.001)
+	var ix: int = int(fx)
+	var iz: int = int(fz)
+	var tx: float = fx - ix
+	var tz: float = fz - iz
+	var i0: int = iz * ground_n + ix
+	return lerpf(lerpf(ground[i0], ground[i0 + 1], tx), lerpf(ground[i0 + ground_n], ground[i0 + ground_n + 1], tx), tz)
 
 
 static func _cr(t: float) -> PackedFloat32Array:

@@ -27,6 +27,7 @@ var _shot_done: bool = false
 var region: String = Settings.arg_value("--region", "?")
 var _gpu_ms: float = 0.0
 var _rcpu_ms: float = 0.0
+var _eye: Camera3D
 
 
 func _ready() -> void:
@@ -58,6 +59,15 @@ func _process(dt: float) -> void:
 		if not hit.is_empty():
 			car.teleport(Transform3D(Basis(Vector3.UP, deg_to_rad(-float(place[2]))), hit["position"] + Vector3(0.0, 0.6, 0.0)))
 			main.rig.snap()
+	var eye: PackedStringArray = Settings.arg_value("--eye", "").split(",", false)
+	if eye.size() == 3 and t > 1.5:
+		# Dev: --eye=dx,dy,dz watches the car from that world offset (side views of road edges and embankments).
+		if _eye == null:
+			_eye = Camera3D.new()
+			main.add_child(_eye)
+			_eye.current = true
+		_eye.global_position = car.global_position + Vector3(float(eye[0]), float(eye[1]), float(eye[2]))
+		_eye.look_at(car.global_position)
 	if Settings.arg_value("--hour", "") != "" and t - dt < 0.5 and t >= 0.5:
 		main.sky.set_time(float(Settings.arg_value("--hour", "17")))  # Dev: --hour=18.2 matches a player screenshot's clock
 	if Settings.arg_value("--pause", "") != "" and t - dt < 3.0 and t >= 3.0:
