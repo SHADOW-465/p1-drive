@@ -1167,6 +1167,12 @@ static func _strip(edge: int, s: int, e: int, origin: Vector3, verts: PackedVect
 					if mc.z == strip_side and float(i) >= mc.x and float(i) <= mc.y:
 						skip_seg = true
 						break
+			if not skip_seg and prof[k + 4] >= 0.3 and OsmWorld.enabled:
+				# Shoulder, kerb, sidewalk, verge: never over another road's lanes at this height. A 22 m motorway's gravel
+				# shoulder ran down the middle of the slip lane beside it.
+				var q: Vector3 = pts[i] + rights[i - s] * ((prof[k] + prof[k + 2]) * 0.5)
+				var top: float = corridor_top(q.x, q.z, q.y - 0.6, q.y + 0.6, -SHOULDER_W[RoadGraph.HIGHWAY], edge)
+				skip_seg = top > -1e8 and absf(top - q.y) < 0.6
 			if skip_seg:
 				run_open = false
 				continue
@@ -1636,6 +1642,8 @@ static func _pad_fillet(node: int, origin: Vector3, verts: PackedVector3Array, n
 		var hw_r: float = RoadGraph.side_hw(e, i_cut, 1.0 if at_a else -1.0, hw) if OsmWorld.enabled else hw
 		var rt_flat: Vector3 = out_d.cross(Vector3.UP).normalized()
 		var ang: float = atan2(p.z - centre.z, p.x - centre.x)
+		if Vector2(p.x - centre.x, p.z - centre.z).length() < 1.5:
+			ang = atan2(out_d.z, out_d.x)  # a 2.7 m stub cut at the node itself read 0 deg: its corner arc swung round the far side
 		arms.append({
 			"e": e, "type": et, "p": p, "out_d": out_d, "rt": rt_flat, "hw": hw, "ang": ang,
 			"l": p - rt_s * hw_l, "r": p + rt_s * hw_r,

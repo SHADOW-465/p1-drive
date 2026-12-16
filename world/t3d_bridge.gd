@@ -84,10 +84,14 @@ func _on_shift(_d: Vector3) -> void:
 		r.set_location(r.get_location() - dk)
 		r.set_deleted(false)
 		terrain.data.add_region(r, false)
-		r.set_edited(false)  # same maps, new slot: only the region map needs rebuilding, not every layer re-uploaded
+		r.set_edited(false)  # only the region map and the height layers below are rebuilt
 		locs.append(r.get_location())
 	terrain.data.set_region_locations(locs)  # add_region(update = false) leaves this list stale: the next shift's removes failed
 	terrain.data.update_maps(Terrain3DRegion.TYPE_MAX, false, false)
+	# The height layers too: with only the region map rebuilt, a re-centre that did not come straight back drew the ground
+	# from stale height layers (flat streaky sheets, hills gone) while the collider stayed right.
+	# ponytail: ~0.3 s per re-centre (every 4 km); keep the layer order stable across a relabel to drop it if it shows.
+	terrain.data.update_maps(Terrain3DRegion.TYPE_HEIGHT, true, false)
 	_placed = Origin.offset
 	print("T3D shift relabel %d regions in %d ms" % [regions.size(), (Time.get_ticks_usec() - t0) / 1000])
 

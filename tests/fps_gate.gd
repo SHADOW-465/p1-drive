@@ -35,6 +35,8 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS  # --map pauses the game behind the full map; the timer and --png still run
 	get_window().size = Vector2i(1366, 768)
 	Settings.apply_preset(preset)
+	if Settings.arg_value("--weather", "") != "":
+		Settings.weather_mode = Settings.arg_value("--weather", "clear")  # Dev: --weather=clear|overcast|rain
 	main = (load("res://main.tscn") as PackedScene).instantiate() as Node3D
 	add_child(main)
 	car = main.get_node("P1") as Car
@@ -76,7 +78,11 @@ func _process(dt: float) -> void:
 		car.in_brake = 1.0 if car.speed_kmh > 2.0 else 0.0  # released at a stop: a held brake at standstill swaps to reverse
 		if int(t * 4.0) != int((t - dt) * 4.0):
 			print("BRAKE t=%.2f speed %.1f km/h brake_now %.2f" % [t, car.speed_kmh, car.brake_now])
-	if shot != "" and not _shot_done and t >= float(Settings.arg_value("--png_at", str(WARMUP + SECONDS * 0.5))):
+	var every: float = float(Settings.arg_value("--png_every", "0"))
+	if shot != "" and every > 0.0 and t >= WARMUP and int((t - WARMUP) / every) != int((t - dt - WARMUP) / every):
+		# Dev: --png_every=s saves <png>_NN.png along an --autodrive run, a region tour as the player sees it.
+		get_viewport().get_texture().get_image().save_png(shot.get_basename() + "_%02d.png" % int((t - WARMUP) / every))
+	if shot != "" and every <= 0.0 and not _shot_done and t >= float(Settings.arg_value("--png_at", str(WARMUP + SECONDS * 0.5))):
 		_shot_done = true
 		get_viewport().get_texture().get_image().save_png(shot)
 		var cg: Camera3D = get_viewport().get_camera_3d()
