@@ -32,14 +32,21 @@ func _ready() -> void:
 	add_child(terrain)
 	terrain.material.world_background = Terrain3DMaterial.NONE
 	terrain.material.auto_shader_enabled = true
-	terrain.assets.set_texture_asset(0, _tex("leafy_grass", 0.1))
+	var desert: bool = OsmWorld.DIR == OsmWorld.MAP_DIRS["cruise"]
+	# Desert map: real sand, not tinted grass (it read as flat straw); macro variation breaks the tiling into the
+	# lighter and darker drifts of real dunes. Rock stays the slope overlay.
+	terrain.assets.set_texture_asset(0, _tex("sand_01", 0.08) if desert else _tex("leafy_grass", 0.1))
+	if desert:
+		terrain.material.set_shader_param("macro_variation_enabled", true)
+		terrain.material.set_shader_param("macro_variation1", Vector3(1.0, 0.95, 0.88))
+		terrain.material.set_shader_param("macro_variation2", Vector3(0.86, 0.80, 0.72))
 	terrain.assets.set_texture_asset(1, _tex("rock_face_03", 0.05))
 	terrain.collision_target = _target
 	_img = _cached_ground()
 	OsmWorld.ground = _img.get_data().to_float32_array()
 	OsmWorld.ground_n = _img.get_width()
 	OsmWorld.ground_step = SPACING
-	RenderingServer.global_shader_parameter_set("verge_sand", 1.0 if OsmWorld.DIR == OsmWorld.MAP_DIRS["cruise"] else 0.0)
+	RenderingServer.global_shader_parameter_set("verge_sand", 1.0 if OsmWorld.DIR == OsmWorld.MAP_DIRS["cruise"] else 0.0)  # desert flag for road / building shaders
 	_import()
 	Origin.shifted.connect(_on_shift)
 	get_tree().node_added.connect(_hide_tile_terrain)
