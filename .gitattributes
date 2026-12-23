@@ -1,8 +1,22 @@
 * text=auto eol=lf
 *.png binary
+*.jpg binary
+*.jpeg binary
+*.exr binary
+*.ico binary
 *.glb binary
+*.fbx binary
+*.res binary
+*.bin binary
+*.npy binary
 *.ogg binary
 *.mp3 binary
 *.wav binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.wasm binary
+*.debug binary
+*.release binary
 
 *.bat text eol=crlf
