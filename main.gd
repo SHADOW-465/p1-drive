@@ -33,6 +33,9 @@ var _fall_cool: float = 0.0
 func _ready() -> void:
 	get_tree().auto_accept_quit = false
 	get_window().title = "Redline Atlas"  # ponytail: overrides the engine's " (DEBUG)" suffix
+	var ic := load("res://icon.png") as Texture2D  # null until the editor has imported it (headless runs)
+	if ic != null:
+		DisplayServer.set_icon(ic.get_image())
 	Origin.reset()
 	car.set_meta("car_id", "p1")
 	_install_car(Settings.arg_value("--car", Settings.car_id))
