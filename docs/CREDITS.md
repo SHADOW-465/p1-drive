@@ -42,5 +42,11 @@ The radio plays the user's own files from a local folder. No music is stored in 
 ## Trademarks
 Car shapes are "inspired by" real vehicles. Real car names and designs belong to their owners. Personal use only; never publish.
 
-## Local-only car models (assets_nc/, git-ignored)
-`assets_nc/cars/mclaren_600lt/` holds a user-supplied Sketchfab "2019 McLaren 600LT" GLB for personal play. It is never committed or published; without it the game falls back to the P1. Add more cars by dropping a GLB under assets_nc/cars/ and adding one entry to `data/cars.json`.
+## Ground plugin
+Terrain3D 1.1.0 by Cory Petkovsek, Roope Palmroos and contributors, MIT licence (`addons/terrain_3d/LICENSE.txt`).
+
+## Non-commercial car models (assets_nc/)
+`assets_nc/` holds user-supplied car models (for example a Sketchfab "2019 McLaren 600LT" GLB) for personal play. They are in this repo as the owner's backup. `assets/models/traffic/` is made from them and falls under the same licences. Their authors and licence terms are not listed here yet. Without `assets_nc/` the game falls back to the P1. Add more cars by dropping a GLB under `assets_nc/cars/` and adding one entry to `data/cars.json`.
+
+## Model packs the game does not use yet
+`assets/models/staging/bg-buildings` ("Background Buildings low-poly" by Jungle Jim), `ccity` and `modern-night` were supplied by the owner. Licences not checked. `refs/` holds photos of the real McLaren P1 used for modelling; photographers not listed.
